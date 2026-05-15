@@ -1,0 +1,29 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(npm create *)",
+      "Bash(npx *)",
+      "Bash(npm install *)",
+      "Bash(npm ls *)",
+      "Bash(npm run *)",
+      "Bash(node *)",
+      "Bash(curl -s http://localhost:5173)",
+      "Bash(curl -s http://localhost:5174/src/App.tsx)",
+      "Bash(pkill -f \"vite\")",
+      "Bash(curl -s -o /dev/null -w \"%{http_code}\" http://localhost:5173)",
+      "Bash(curl *)",
+      "mcp__ide__getDiagnostics",
+      "WebFetch(domain:api.anthropic.com)",
+      "Bash(mkdir -p /tmp/design)",
+      "Read(//tmp/**)",
+      "Bash(cp \"C:/Users/69sxn/.claude/projects/C--Users-69sxn-space/46d7c014-2b19-4391-93f3-0665eebc2144/tool-results/webfetch-1776487234674-ythsgp.bin\" ./design.gz)",
+      "Bash(gunzip -f design.gz)",
+      "Bash(tar -tzf design)",
+      "Bash(tar -tf design)",
+      "Bash(mkdir -p extracted)",
+      "Bash(tar -xf design -C extracted)",
+      "Bash(cp *)",
+      "Bash(command -v openskills)"
+    ]
+  }
+}
