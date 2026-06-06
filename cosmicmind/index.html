@@ -3,744 +3,487 @@
 <head>
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-<title>CosmicMind — Liquid Glass</title>
+<title>CosmicMind — Obsidian vault visualizer</title>
+
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Inter:wght@300;400;450;500;550;600&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Instrument+Serif:ital@0;1&family=Barlow:wght@300;400;500;600&display=swap">
+
+<script src="https://cdn.tailwindcss.com"></script>
+<script>
+  tailwind.config = {
+    theme: {
+      extend: {
+        fontFamily: {
+          heading: ['"Instrument Serif"', 'serif'],
+          body: ['Barlow', 'system-ui', 'sans-serif'],
+        },
+        borderRadius: {
+          DEFAULT: '9999px',
+        },
+      },
+    },
+  };
+</script>
+
 <style>
-  :root {
-    /*
-     * Inter is the app-wide UI face. We ship system fallbacks so the app never
-     * renders in a browser default (Times New Roman) if Google Fonts is slow.
-     */
-    --sf: "Inter", -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Helvetica Neue", system-ui, sans-serif;
-    /* Instrument Serif is reserved for the thought's title (editor heading). */
-    --serif: "Instrument Serif", "Times New Roman", serif;
-    --void: #04050a;
-    --void-2: #07080f;
-    --ink-95: rgba(255,255,255,0.95);
-    --ink-80: rgba(255,255,255,0.80);
-    --ink-55: rgba(255,255,255,0.55);
-    --ink-35: rgba(255,255,255,0.35);
-    --ink-20: rgba(255,255,255,0.20);
-    --ink-10: rgba(255,255,255,0.10);
-    --glass-bg: rgba(255,255,255,0.045);
-    --glass-border: rgba(255,255,255,0.10);
-    --glass-hi: rgba(255,255,255,0.22);
-  }
-
-  * { margin:0; padding:0; box-sizing:border-box; }
-
-  html, body, #root {
-    width: 100%; height: 100%;
-    overflow: hidden;
-    background: var(--void);
+  html, body { background: #000; }
+  body {
+    font-family: 'Barlow', system-ui, sans-serif;
     color: #fff;
-    font-family: var(--sf);
-    font-size: 16px;
-    letter-spacing: -0.011em;
-    /* Inter's stylistic set 1 gives a single-storey "a" and tighter geometry
-       that reads cleanly at small UI sizes; cv11 is Inter's calt variant. */
-    font-feature-settings: "ss01", "cv11";
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    cursor: none;
   }
 
-  /* ── Custom cursor (the minimal dot) ───────────────────────── */
-  #cursor {
-    position: fixed;
-    width: 7px; height: 7px;
-    border-radius: 50%;
-    background: rgba(255,255,255,0.55);
-    box-shadow: 0 0 14px rgba(255,255,255,0.10), 0 0 0 0.5px rgba(255,255,255,0.25) inset;
-    pointer-events: none;
-    z-index: 99999;
-    transform: translate(-50%,-50%);
-    left: var(--mx, -100px);
-    top: var(--my, -100px);
-    transition: width .25s cubic-bezier(.23,1,.32,1), height .25s cubic-bezier(.23,1,.32,1), background .25s;
-  }
-  body.is-holding #cursor { width: 13px; height: 13px; background: rgba(192,178,255,.55); box-shadow: 0 0 26px rgba(192,178,255,.22); }
-
-  /* ── Liquid Glass primitive ────────────────────────────────── */
-  /* Baseline: frosted blur + saturation as a safe fallback everywhere. */
-  .lg {
+  /* ── Liquid Glass — subtle (nav, chips, cards) ──────────────── */
+  .liquid-glass {
+    background: rgba(255, 255, 255, 0.01);
+    background-blend-mode: luminosity;
+    backdrop-filter: blur(4px);
+    -webkit-backdrop-filter: blur(4px);
+    border: none;
+    box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.1);
     position: relative;
-    background:
-      linear-gradient(180deg, rgba(255,255,255,0.065) 0%, rgba(255,255,255,0.025) 45%, rgba(255,255,255,0.015) 100%);
-    backdrop-filter: blur(28px) saturate(1.55);
-    -webkit-backdrop-filter: blur(28px) saturate(1.55);
-    border: 0.5px solid rgba(255,255,255,0.12);
-    box-shadow:
-      inset 0 0.5px 0 0 rgba(255,255,255,0.22),
-      inset 0 -0.5px 0 0 rgba(255,255,255,0.05),
-      0 16px 40px -12px rgba(0,0,0,0.55),
-      0 0 0 0.5px rgba(0,0,0,0.4);
-    isolation: isolate;
-  }
-
-  /*
-   * NOTE: We previously layered an SVG feTurbulence+feDisplacementMap onto the
-   * backdrop-filter for a "refracted" liquid-glass look. That path is Chromium-
-   * only and, crucially, forces the compositor to re-run the displacement map
-   * against the live backdrop on every frame. While the full-bleed <canvas>
-   * behind us is painting 60fps particle fields (evolution bursts, shockwaves,
-   * etc.) every .lg surface would recompute its SVG filter in lockstep and the
-   * main thread would wedge — producing the freeze during the "zoom & evolve"
-   * sequence. Dropping the SVG filter keeps the plain blur+saturate glass,
-   * which already carries the frosted look without the perf cliff.
-   */
-
-  /* Specular edge highlight — the iOS 26 trademark (rim light) */
-  .lg::before {
-    content: "";
-    position: absolute; inset: 0;
-    border-radius: inherit;
-    pointer-events: none;
-    background:
-      linear-gradient(125deg,
-        rgba(255,255,255,0.28) 0%,
-        rgba(255,255,255,0) 28%,
-        rgba(255,255,255,0) 72%,
-        rgba(255,255,255,0.14) 100%);
-    mix-blend-mode: overlay;
-    opacity: .95;
-  }
-  /* Top-edge highlight — approximates a convex bezel's refracted rim */
-  .lg::after {
-    content: "";
-    position: absolute; inset: 0;
-    border-radius: inherit;
-    pointer-events: none;
-    background:
-      radial-gradient(120% 60% at 50% 0%, rgba(255,255,255,0.16), transparent 60%),
-      radial-gradient(120% 60% at 50% 100%, rgba(255,255,255,0.06), transparent 60%);
-    opacity: .8;
-  }
-
-  /* ── Scrollbar ─────────────────────────────────────────────── */
-  ::-webkit-scrollbar { width: 3px; }
-  ::-webkit-scrollbar-track { background: transparent; }
-  ::-webkit-scrollbar-thumb { background: rgba(255,255,255,.06); border-radius: 2px; }
-  ::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,.12); }
-
-  ::selection { background: rgba(165,148,249,0.25); }
-
-  input, textarea, button { font-family: inherit; letter-spacing: inherit; color: inherit; border: none; background: none; }
-  input:focus, textarea:focus, button:focus { outline: none; }
-
-  /* ── keyframes ─────────────────────────────────────────────── */
-  @keyframes fadeIn { from { opacity: 0; transform: translateY(6px) } to { opacity: 1; transform: translateY(0) } }
-  @keyframes glassIn { from { opacity: 0; transform: translateY(12px) scale(.96) } to { opacity: 1; transform: translateY(0) scale(1) } }
-  @keyframes pillIn { from { opacity: 0; transform: translateY(-12px) } to { opacity: 1; transform: translateY(0) } }
-  @keyframes softPulse { 0%,100% { opacity: .5 } 50% { opacity: 1 } }
-  @keyframes breathe { 0%,100% { transform: scale(1) } 50% { transform: scale(1.04) } }
-  @keyframes slowSpin { to { transform: rotate(360deg) } }
-  @keyframes drift { 0%,100% { transform: translate(0,0) } 50% { transform: translate(4px,-6px) } }
-  @keyframes orbit {
-    from { transform: rotate(0deg) translateX(var(--r)) rotate(0deg); }
-    to   { transform: rotate(360deg) translateX(var(--r)) rotate(-360deg); }
-  }
-
-  .fadeIn { animation: fadeIn .6s cubic-bezier(.23,1,.32,1) both; }
-  .glassIn { animation: glassIn .55s cubic-bezier(.23,1,.32,1) both; }
-  .pillIn { animation: pillIn .6s cubic-bezier(.23,1,.32,1) both; }
-
-  /* ── Buttons ───────────────────────────────────────────────── */
-  .btn-ghost {
-    padding: 8px 14px;
-    font-size: 12px; font-weight: 450;
-    letter-spacing: -0.006em;
-    color: var(--ink-55);
-    border-radius: 10px;
-    transition: color .2s, background .2s;
-    cursor: none;
-  }
-  .btn-ghost:hover { color: var(--ink-95); background: rgba(255,255,255,0.055); }
-  .btn-ghost.danger:hover { color: rgba(252,165,165,0.9); background: rgba(252,165,165,0.06); }
-
-  .btn-primary {
-    padding: 9px 20px;
-    font-size: 12px; font-weight: 550;
-    letter-spacing: -0.006em;
-    color: rgba(255,255,255,0.96);
-    border-radius: 12px;
-    background: linear-gradient(180deg, rgba(255,255,255,0.14), rgba(255,255,255,0.06));
-    border: 0.5px solid rgba(255,255,255,0.18);
-    box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.35), 0 8px 22px -10px rgba(0,0,0,0.7);
-    transition: transform .15s, box-shadow .2s;
-    cursor: none;
-  }
-  .btn-primary:hover { transform: translateY(-0.5px); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.45), 0 12px 26px -12px rgba(0,0,0,0.8); }
-  .btn-primary:active { transform: translateY(0) scale(.99); }
-
-  /* ── Navbar (top-center, fluid liquid glass) ───────────────── */
-  /*
-   * The pillIn keyframe uses `transform: translateY(...)` which clobbers the
-   * `translate(-50%, 0)` centering. We use a navbar-specific keyframe that
-   * preserves the X-axis centering throughout the animation.
-   */
-  @keyframes navbarIn {
-    from { opacity: 0; transform: translate(-50%, -12px); }
-    to   { opacity: 1; transform: translate(-50%, 0); }
-  }
-  .navbar {
-    position: fixed;
-    top: 16px;
-    left: 50%;
-    z-index: 40;
-    display: flex; align-items: center;
-    padding: 7px 12px 7px 18px;
-    gap: 14px;
-    border-radius: 100px;
-    /* Motion drives the entry animation and the `x: -50%` centering transform. */
-  }
-  /*
-   * Override glass to be nearly transparent — the pill reads almost entirely
-   * from its rim highlight (::before/::after). The border is hair-thin so the
-   * pill doesn't look "boxed in".
-   */
-  .navbar.lg {
-    background:
-      linear-gradient(180deg, rgba(255,255,255,0.014) 0%, rgba(255,255,255,0.004) 45%, rgba(255,255,255,0.001) 100%);
-    backdrop-filter: blur(28px) saturate(1.6);
-    -webkit-backdrop-filter: blur(28px) saturate(1.6);
-    border: 0.5px solid rgba(255,255,255,0.022);
-    box-shadow:
-      inset 0 0.5px 0 0 rgba(255,255,255,0.09),
-      inset 0 -0.5px 0 0 rgba(255,255,255,0.015),
-      0 12px 40px -18px rgba(0,0,0,0.4),
-      0 0 0 0.5px rgba(0,0,0,0.18);
-  }
-
-  /*
-   * Auth cluster is pulled OUT of the center nav pill so the buttons can sit
-   * flush against the right edge of the viewport. Own fixed container, own
-   * glass styling (even more transparent than the navbar).
-   */
-  .nav-auth-bar {
-    position: fixed;
-    top: 16px;
-    right: 0;
-    z-index: 40;
-    padding: 7px 10px 7px 14px;
-    display: flex; align-items: center; gap: 6px;
-    /* Pill curves only on the left so it reads as anchored to the edge. */
-    border-radius: 100px 0 0 100px;
-    background:
-      linear-gradient(180deg, rgba(255,255,255,0.012) 0%, rgba(255,255,255,0.003) 100%);
-    backdrop-filter: blur(28px) saturate(1.6);
-    -webkit-backdrop-filter: blur(28px) saturate(1.6);
-    border: 0.5px solid rgba(255,255,255,0.022);
-    border-right: none;
-    box-shadow:
-      inset 0 0.5px 0 0 rgba(255,255,255,0.09),
-      0 12px 40px -18px rgba(0,0,0,0.4);
-  }
-  /* Navbar also avoids the SVG displacement filter (see .lg note above). */
-  .navbar.lg::before {
-    background:
-      linear-gradient(120deg,
-        rgba(255,255,255,0.18) 0%,
-        rgba(200,195,255,0.06) 22%,
-        rgba(255,255,255,0) 48%,
-        rgba(180,190,255,0.04) 72%,
-        rgba(255,255,255,0.12) 100%);
-    background-size: 220% 220%;
-    opacity: .8;
-    animation: fluidShimmer 12s ease-in-out infinite;
-  }
-  .navbar.lg::after {
-    background: radial-gradient(140% 70% at 50% -10%, rgba(255,255,255,0.12), transparent 55%);
-    opacity: .55;
-  }
-  @keyframes fluidShimmer {
-    0%,100% { background-position: 0% 50%; }
-    50%     { background-position: 100% 50%; }
-  }
-  .brand {
-    display: flex; align-items: center; gap: 8px;
-    font-size: 13px; font-weight: 550;
-    letter-spacing: -0.02em;
-    color: var(--ink-95);
-    padding-right: 2px;
-  }
-  .brand-mark { width: 16px; height: 16px; display: grid; place-items: center; }
-  .nav-divider { width: 1px; height: 18px; background: linear-gradient(180deg, transparent, rgba(255,255,255,.14), transparent); }
-  .nav-tabs { display: flex; align-items: center; gap: 3px; }
-  .nav-tab {
-    position: relative;
-    padding: 7px 14px;
-    font-size: 12.5px; font-weight: 450;
-    letter-spacing: -0.008em;
-    color: var(--ink-55);
-    border-radius: 100px;
-    transition: color .2s, background .25s;
-    cursor: none;
-    display: inline-flex; align-items: center; gap: 6px;
-  }
-  .nav-tab:hover { color: var(--ink-95); }
-  .nav-tab.active {
-    color: var(--ink-95);
-  }
-  /* Motion-driven sliding pill behind the active tab. */
-  .nav-tab-bg {
-    position: absolute; inset: 0;
-    border-radius: 100px;
-    background: rgba(255,255,255,0.08);
-    box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.22), 0 4px 10px rgba(0,0,0,.3);
-    z-index: 0;
-  }
-  .nav-tab > * { position: relative; z-index: 1; }
-  .nav-count {
-    font-variant-numeric: tabular-nums;
-    font-size: 10px; font-weight: 450;
-    color: var(--ink-35);
-    padding: 2px 6px;
-    border-radius: 100px;
-    background: rgba(255,255,255,0.05);
-    min-width: 18px; text-align: center;
-  }
-  .nav-tab.active .nav-count { color: var(--ink-80); background: rgba(255,255,255,0.10); }
-  .zoom-pill {
-    font-variant-numeric: tabular-nums;
-    font-size: 11px; font-weight: 450;
-    color: var(--ink-35);
-    padding: 6px 12px;
-    border-radius: 100px;
-    background: rgba(255,255,255,0.04);
-    letter-spacing: 0;
-  }
-  /* .nav-auth is superseded by .nav-auth-bar (detached, right-anchored). */
-  .nav-login {
-    padding: 7px 14px;
-    font-size: 12.5px; font-weight: 450;
-    letter-spacing: -0.008em;
-    color: var(--ink-80);
-    border-radius: 100px;
-    transition: color .2s, background .2s;
-    cursor: none;
-  }
-  .nav-login:hover { color: var(--ink-95); background: rgba(255,255,255,0.06); }
-  .nav-signup {
-    padding: 7px 16px;
-    font-size: 12.5px; font-weight: 550;
-    letter-spacing: -0.008em;
-    color: rgba(255,255,255,0.96);
-    border-radius: 100px;
-    background: linear-gradient(180deg, rgba(255,255,255,0.18), rgba(255,255,255,0.07));
-    border: 0.5px solid rgba(255,255,255,0.22);
-    box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.4), 0 6px 16px -8px rgba(0,0,0,0.7);
-    transition: transform .15s, box-shadow .2s;
-    cursor: none;
-  }
-  .nav-signup:hover { transform: translateY(-0.5px); box-shadow: inset 0 0.5px 0 rgba(255,255,255,0.5), 0 10px 22px -10px rgba(0,0,0,0.85); }
-  .nav-signup:active { transform: translateY(0) scale(.99); }
-
-  /* ── Dropdown panel ────────────────────────────────────────── */
-  .dropdown {
-    position: fixed;
-    top: 78px; left: 50%;
-    z-index: 35;
-    min-width: 320px; max-width: 360px;
-    max-height: 420px;
-    border-radius: 22px;
-    padding: 8px;
     overflow: hidden;
-    /* Motion handles entry/exit + the `x: -50%` centering transform. */
   }
-  .dropdown-scroll { max-height: 400px; overflow-y: auto; padding: 2px; }
-  .dropdown-item {
-    display: flex; align-items: center;
-    padding: 9px 12px;
-    gap: 12px;
-    border-radius: 14px;
-    transition: background .2s;
-    cursor: none;
-  }
-  .dropdown-item:hover { background: rgba(255,255,255,0.055); }
-  .dropdown-dot {
-    width: 10px; height: 10px; border-radius: 50%;
-    flex-shrink: 0;
-    position: relative;
-  }
-  .dropdown-dot::after {
-    content: ""; position: absolute; inset: -4px;
-    border-radius: 50%;
-    background: inherit;
-    filter: blur(6px); opacity: .7;
-  }
-  .dropdown-title {
-    flex: 1;
-    font-size: 13px; font-weight: 450;
-    letter-spacing: -0.008em;
-    color: var(--ink-80);
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  }
-  .dropdown-meta {
-    font-size: 10.5px;
-    color: var(--ink-35);
-    font-variant-numeric: tabular-nums;
-    flex-shrink: 0;
-  }
-  .dropdown-empty {
-    padding: 22px 12px 24px;
-    text-align: center;
-    font-size: 12px;
-    color: var(--ink-35);
-  }
-
-  /* ── Toolbar bottom-right ──────────────────────────────────── */
-  .toolbar {
-    position: fixed; right: 22px; bottom: 22px; z-index: 40;
-    display: flex; flex-direction: column; gap: 10px;
-  }
-  .tool-group {
-    padding: 7px;
-    border-radius: 100px;
-    display: flex; flex-direction: column; gap: 4px;
-  }
-  .tool-btn {
-    width: 42px; height: 42px;
-    display: grid; place-items: center;
-    border-radius: 100px;
-    color: var(--ink-55);
-    transition: color .2s, background .2s, transform .15s;
-    cursor: none;
-  }
-  .tool-btn:hover { color: var(--ink-95); background: rgba(255,255,255,0.06); }
-  .tool-btn:active { transform: scale(.94); }
-
-  /* ── Bottom status readout ─────────────────────────────────── */
-  .status-pill {
-    position: fixed; left: 22px; bottom: 22px; z-index: 40;
-    padding: 9px 15px 9px 12px;
-    border-radius: 100px;
-    display: flex; align-items: center; gap: 10px;
-    font-size: 11.5px; font-weight: 450;
-    letter-spacing: -0.005em;
-    color: var(--ink-55);
-  }
-  .status-dot {
-    width: 6px; height: 6px; border-radius: 50%;
-    background: #a5b4fc;
-    box-shadow: 0 0 10px rgba(165,180,252,.6);
-    animation: softPulse 2.4s ease-in-out infinite;
-  }
-  .status-kv { display: inline-flex; gap: 4px; align-items: baseline; }
-  .status-kv .k { color: var(--ink-35); font-weight: 400; }
-  .status-kv .v { color: var(--ink-80); font-weight: 500; font-variant-numeric: tabular-nums; }
-  .status-sep { width: 1px; height: 12px; background: rgba(255,255,255,.08); }
-
-  /* ── Hint / keyboard cues ──────────────────────────────────── */
-  .hint {
-    position: fixed; right: 22px; top: 22px; z-index: 40;
-    padding: 9px 14px;
-    border-radius: 100px;
-    font-size: 11.5px; font-weight: 450;
-    color: var(--ink-55);
-    display: flex; align-items: center; gap: 8px;
-    animation: glassIn .7s .5s cubic-bezier(.23,1,.32,1) both;
-  }
-  .kbd {
-    padding: 1px 6px; min-width: 18px; text-align: center;
-    font-size: 10px; font-weight: 550;
-    color: var(--ink-80);
-    background: rgba(255,255,255,.08);
-    border: 0.5px solid rgba(255,255,255,.12);
-    border-radius: 5px;
-    box-shadow: inset 0 -0.5px 0 rgba(0,0,0,.3), inset 0 0.5px 0 rgba(255,255,255,.2);
-    font-family: var(--sf);
-  }
-
-  /* ── Editor modal ──────────────────────────────────────────── */
-  /*
-   * IMPORTANT: no backdrop-filter here. The overlay covers the full viewport
-   * and sits directly on top of the 60fps <canvas>. A full-viewport blur forces
-   * Chromium to re-sample the entire canvas output each paint — which, stacked
-   * with the .lg card's own backdrop-filter, is the remaining freeze trigger
-   * during the evolution zoom. We use a slightly darker opaque veil instead;
-   * the .lg card behind the modal still handles its own frosted surface.
-   */
-  .overlay {
-    position: fixed; inset: 0;
-    background: rgba(3,6,14,0.62);
-    display: grid; place-items: center;
-    z-index: 50;
-  }
-  .editor {
-    width: min(440px, calc(100vw - 40px));
-    border-radius: 28px;
-    padding: 26px 28px 22px;
-  }
-  .editor-head {
-    display: flex; align-items: center; justify-content: space-between;
-    margin-bottom: 18px;
-  }
-  .state-chip {
-    display: inline-flex; align-items: center; gap: 8px;
-    padding: 4px 10px 4px 8px;
-    border-radius: 100px;
-    background: rgba(255,255,255,.055);
-    border: 0.5px solid rgba(255,255,255,.08);
-    font-size: 10.5px; font-weight: 550;
-    letter-spacing: 0.04em; text-transform: uppercase;
-    color: var(--ink-80);
-  }
-  .state-chip .ic { width: 13px; height: 13px; display: grid; place-items: center; }
-  .editor-meta {
-    font-size: 10.5px; color: var(--ink-35);
-    font-variant-numeric: tabular-nums;
-    letter-spacing: 0;
-  }
-
-  .editor-title-input, .editor-title-display {
-    width: 100%;
-    font-family: var(--serif);
-    font-size: 34px; font-weight: 400; font-style: italic;
-    letter-spacing: -0.015em; line-height: 1.1;
-    color: var(--ink-95);
-    padding: 4px 0 10px;
-    border-bottom: 0.5px solid rgba(255,255,255,.08);
-    transition: border-color .25s;
-  }
-  .editor-title-input::placeholder { color: var(--ink-20); font-style: italic; }
-  .editor-content-input, .editor-content-display {
-    width: 100%; resize: none;
-    margin-top: 14px;
-    font-size: 14px; font-weight: 400;
-    line-height: 1.62;
-    letter-spacing: -0.005em;
-    color: var(--ink-80);
-    min-height: 72px;
-  }
-  .editor-content-display { color: var(--ink-55); white-space: pre-wrap; }
-  .editor-content-input::placeholder { color: var(--ink-20); }
-
-  .field-label {
-    font-size: 10.5px; font-weight: 600;
-    letter-spacing: 0.08em; text-transform: uppercase;
-    color: var(--ink-35);
-    margin-bottom: 9px;
-    display: block;
-  }
-
-  .glow-row { display: flex; gap: 10px; align-items: center; }
-  .glow-swatch {
-    width: 22px; height: 22px; border-radius: 50%;
-    position: relative;
-    cursor: none;
-    transition: transform .25s;
-  }
-  .glow-swatch .inner {
-    position: absolute; inset: 4px; border-radius: 50%;
-  }
-  .glow-swatch.sel { transform: scale(1.15); }
-  .glow-swatch.sel::after {
-    content: ""; position: absolute; inset: -3px; border-radius: 50%;
-    border: 0.5px solid rgba(255,255,255,.4);
-  }
-  .glow-swatch:hover { transform: scale(1.18); }
-
-  .tag-row { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
-  .tag-chip {
-    padding: 4px 11px;
-    border-radius: 100px;
-    font-size: 11px; font-weight: 450;
-    color: var(--ink-55);
-    background: rgba(255,255,255,.045);
-    border: 0.5px solid rgba(255,255,255,.06);
-    cursor: none;
-    transition: background .2s, border-color .2s, color .2s;
-  }
-  .tag-chip:hover { color: rgba(252,165,165,.85); border-color: rgba(252,165,165,.2); background: rgba(252,165,165,.07); }
-  .tag-input {
-    font-size: 11px; padding: 4px 8px;
-    min-width: 54px; width: 60px;
-    color: var(--ink-80);
-    background: rgba(255,255,255,.03);
-    border-radius: 100px;
-    border: 0.5px dashed rgba(255,255,255,.10);
-  }
-
-  .evo-row { display: flex; gap: 7px; }
-  .evo-btn {
-    flex: 1;
-    padding: 10px 10px;
-    border-radius: 14px;
-    background: rgba(255,255,255,.028);
-    border: 0.5px solid rgba(255,255,255,.05);
-    color: var(--ink-55);
-    font-size: 11.5px; font-weight: 450;
-    display: flex; align-items: center; justify-content: center; gap: 7px;
-    cursor: none;
-    transition: background .2s, color .2s, border-color .2s;
-  }
-  .evo-btn:hover { background: rgba(255,255,255,.06); color: var(--ink-95); border-color: rgba(255,255,255,.12); }
-  .evo-btn.active {
-    background: rgba(255,255,255,.10);
-    color: var(--ink-95);
-    border-color: rgba(255,255,255,.18);
-    box-shadow: inset 0 0.5px 0 rgba(255,255,255,.25);
-  }
-  .evo-btn svg { flex-shrink: 0; }
-
-  .divider {
-    height: 0.5px;
-    background: linear-gradient(90deg, transparent, rgba(255,255,255,.08) 20%, rgba(255,255,255,.08) 80%, transparent);
-    margin: 18px 0 14px;
-  }
-
-  .footer-row {
-    display: flex; align-items: center; justify-content: space-between;
-    gap: 8px;
-  }
-
-  /* ── Evolution modal ───────────────────────────────────────── */
-  .evo-modal {
-    width: min(420px, calc(100vw - 40px));
-    border-radius: 28px;
-    padding: 28px 30px 24px;
-    text-align: center;
-  }
-  .evo-title {
-    /* Inter — uses the UI face (not Instrument Serif) so only the thought's
-       title remains in serif per product direction. */
-    font-family: var(--sf);
-    font-size: 26px; font-weight: 500;
-    color: var(--ink-95);
-    letter-spacing: -0.025em;
-    margin-top: 6px;
-  }
-  .evo-sub {
-    font-size: 12px; color: var(--ink-35);
-    margin-top: 4px;
-  }
-  .evo-orb-wrap {
-    margin: 20px 0 14px;
-    height: 110px;
-    position: relative;
-    display: grid; place-items: center;
-  }
-  .evo-orb {
-    width: 60px; height: 60px; border-radius: 50%;
-    position: relative;
-    /* Motion drives the breathing animation; the glow comes from inline
-       box-shadow (two stacked colored halos), which is massively cheaper
-       than a scale-animated pseudo element with filter: blur(20px). */
-  }
-  .evo-ring {
-    position: absolute; border-radius: 50%;
-    border: 0.5px solid rgba(255,255,255,.1);
-    /* Motion drives rotation. */
-  }
-  .evo-choice {
-    width: 100%;
-    padding: 14px 16px;
-    border-radius: 16px;
-    background: rgba(255,255,255,.035);
-    border: 0.5px solid rgba(255,255,255,.06);
-    text-align: left;
-    display: flex; align-items: center; gap: 14px;
-    cursor: none;
-    transition: background .2s, border-color .2s, transform .15s;
-    margin-bottom: 8px;
-  }
-  .evo-choice:hover { background: rgba(255,255,255,.06); border-color: rgba(255,255,255,.12); transform: translateY(-0.5px); }
-  .evo-choice-ic {
-    width: 32px; height: 32px; display: grid; place-items: center;
-    border-radius: 10px;
-    background: rgba(255,255,255,.04);
-    border: 0.5px solid rgba(255,255,255,.06);
-    flex-shrink: 0;
-  }
-  .evo-choice-title { font-size: 13px; font-weight: 500; color: var(--ink-95); letter-spacing: -0.008em; }
-  .evo-choice-desc { font-size: 11px; color: var(--ink-35); margin-top: 2px; }
-
-  .random-name {
-    /* Generated celestial name — Inter keeps it consistent with the rest of
-       the UI chrome. */
-    font-family: var(--sf);
-    font-size: 30px; font-weight: 500;
-    color: var(--ink-95);
-    letter-spacing: -0.03em;
-    margin: 14px 0;
-  }
-
-  /* ── Welcome/empty-state overlay ───────────────────────────── */
-  .welcome {
-    position: fixed;
-    left: 50%; top: 50%;
-    z-index: 5;
-    text-align: center;
+  .liquid-glass::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1.4px;
+    background: linear-gradient(180deg,
+      rgba(255, 255, 255, 0.45) 0%,
+      rgba(255, 255, 255, 0.15) 20%,
+      rgba(255, 255, 255, 0) 40%,
+      rgba(255, 255, 255, 0) 60%,
+      rgba(255, 255, 255, 0.15) 80%,
+      rgba(255, 255, 255, 0.45) 100%);
+    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+            mask-composite: exclude;
     pointer-events: none;
-    /* Motion handles fade + centering transform. */
-  }
-  .welcome h1 {
-    /* Empty-state headline — Inter, display weight. */
-    font-family: var(--sf);
-    font-size: 58px; font-weight: 300;
-    letter-spacing: -0.035em; line-height: 1;
-    color: var(--ink-95);
-    margin-bottom: 14px;
-  }
-  .welcome p {
-    font-size: 13px; font-weight: 400;
-    color: var(--ink-35);
-    letter-spacing: -0.005em;
-    line-height: 1.7;
-    max-width: 340px; margin: 0 auto;
-  }
-  .welcome .press-hold {
-    margin-top: 22px; display: inline-flex; align-items: center; gap: 8px;
-    font-size: 11px; color: var(--ink-55);
-    padding: 6px 14px; border-radius: 100px;
-    background: rgba(255,255,255,.04);
-    border: 0.5px solid rgba(255,255,255,.08);
   }
 
-  /* Canvas takes the full viewport */
-  #canvas { display: block; position: fixed; inset: 0; z-index: 1; }
+  /* ── Liquid Glass — strong (primary CTA) ────────────────────── */
+  .liquid-glass-strong {
+    background: rgba(255, 255, 255, 0.01);
+    background-blend-mode: luminosity;
+    backdrop-filter: blur(50px);
+    -webkit-backdrop-filter: blur(50px);
+    border: none;
+    box-shadow: 4px 4px 4px rgba(0, 0, 0, 0.05), inset 0 1px 1px rgba(255, 255, 255, 0.15);
+    position: relative;
+    overflow: hidden;
+  }
+  .liquid-glass-strong::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    border-radius: inherit;
+    padding: 1.4px;
+    background: linear-gradient(180deg,
+      rgba(255, 255, 255, 0.5) 0%,
+      rgba(255, 255, 255, 0.2) 20%,
+      rgba(255, 255, 255, 0) 40%,
+      rgba(255, 255, 255, 0) 60%,
+      rgba(255, 255, 255, 0.2) 80%,
+      rgba(255, 255, 255, 0.5) 100%);
+    -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+    -webkit-mask-composite: xor;
+            mask-composite: exclude;
+    pointer-events: none;
+  }
+
+  .fading-video {
+    transition: none !important;
+    will-change: opacity;
+  }
+
+  /* Hero: darken video behind copy without hiding motion */
+  .hero-video-overlay {
+    position: absolute;
+    inset: 0;
+    z-index: 1;
+    pointer-events: none;
+    background:
+      radial-gradient(ellipse 90% 70% at 50% 40%, rgba(4, 5, 12, 0.78) 0%, rgba(4, 5, 12, 0.42) 50%, rgba(4, 5, 12, 0.15) 100%),
+      linear-gradient(180deg, rgba(0, 0, 0, 0.65) 0%, rgba(0, 0, 0, 0.2) 28%, rgba(0, 0, 0, 0.15) 72%, rgba(0, 0, 0, 0.7) 100%);
+  }
+
+  .hero-readable-text {
+    text-shadow:
+      0 1px 2px rgba(0, 0, 0, 0.9),
+      0 2px 12px rgba(0, 0, 0, 0.85),
+      0 0 32px rgba(0, 0, 0, 0.65);
+  }
+
+  .hero-copy-backdrop {
+    position: relative;
+    isolation: isolate;
+    padding: 0.5rem 1.5rem 1rem;
+    border-radius: 2rem;
+  }
+  .hero-copy-backdrop::before {
+    content: "";
+    position: absolute;
+    inset: -12% -8%;
+    z-index: -1;
+    border-radius: inherit;
+    pointer-events: none;
+    background: radial-gradient(ellipse 100% 85% at 50% 45%, rgba(0, 0, 0, 0.45) 0%, transparent 72%);
+  }
+
+  /* ── Lens-page ambience (Constellations / Evolution / Notebook) ── */
+  @keyframes twinkle { 0%,100% { opacity: var(--o,.4); } 50% { opacity: .08; } }
+  @keyframes nebDrift { 0%,100% { transform: translate(0,0) scale(1); } 50% { transform: translate(3%,-3%) scale(1.08); } }
+  @keyframes slowSpin { to { transform: rotate(360deg); } }
+  @keyframes orbitMove { from { transform: rotate(0deg) translateX(var(--r)) rotate(0deg); } to { transform: rotate(360deg) translateX(var(--r)) rotate(-360deg); } }
+  @keyframes lineDraw { from { stroke-dashoffset: var(--len); } to { stroke-dashoffset: 0; } }
+  @keyframes floatPulse { 0%,100% { transform: scale(1); opacity:.9; } 50% { transform: scale(1.06); opacity:1; } }
+
+  /* dark, calm scrollbar for the lens pages */
+  .lens-scroll::-webkit-scrollbar { width: 8px; }
+  .lens-scroll::-webkit-scrollbar-thumb { background: rgba(255,255,255,.07); border-radius: 8px; }
+  .lens-scroll::-webkit-scrollbar-thumb:hover { background: rgba(255,255,255,.14); }
+  input::placeholder { color: rgba(255,255,255,.3); }
+
+  /* ════════════════════════════════════════════════════════════════
+     COSMIC BODIES — layered celestial-body component
+     Lifted from the _cosmic-bodies motion sheet. One `.cb` element
+     renders all four life-stages (seed · star · planet · system);
+     parameterised by --size, --c (primary hue), --c2 (accent hue).
+     Changing [data-state] morphs between states via CSS transitions.
+     ════════════════════════════════════════════════════════════════ */
+  .cb{
+    --c:#a5b4fc; --c2:#c4b5fd; --size:180px;
+    --hot:   color-mix(in oklab, var(--c), #fff 72%);
+    --lit:   color-mix(in oklab, var(--c), #fff 12%);
+    --deep:  color-mix(in oklab, var(--c), #000 46%);
+    --abyss: color-mix(in oklab, var(--c), #000 82%);
+    --core: 34%;
+    width:var(--size); height:var(--size);
+    position:relative; flex:none;
+    perspective: 760px;
+    color:var(--c);
+  }
+  .cb-stage{
+    position:absolute; inset:0;
+    transform-style:preserve-3d;
+    transform:scale(var(--stage,1));
+    transition:transform 1.15s cubic-bezier(.16,1,.3,1);
+  }
+  .cb-stage>*{ position:absolute; inset:0; margin:auto; }
+
+  /* per-state structural knobs (the only things that MORPH in size) */
+  .cb[data-state="seed"]   { --core:15%;  --stage:.74; }
+  .cb[data-state="star"]   { --core:33%;  --stage:.94; }
+  .cb[data-state="planet"] { --core:48%;  --stage:1;   }
+  .cb[data-state="system"] { --core:24%;  --stage:1;   }
+
+  .cb-glow,.cb-nebula,.cb-orbit,.cb-ring,.cb-ringfront,
+  .cb-corona,.cb-flare,.cb-atmo,.cb-spikes,.cb-moon,.cb-surface,.cb-sparkles{
+    transition:opacity 1s ease, filter 1s ease;
+  }
+
+  /* ── ambient glow ── */
+  .cb-glow{
+    width:200%; height:200%;
+    border-radius:50%;
+    background:radial-gradient(circle, color-mix(in oklab,var(--c),transparent 38%) 0%,
+                color-mix(in oklab,var(--c),transparent 78%) 26%, transparent 60%);
+    filter:blur(8px);
+    animation:cbBreathe 5.5s ease-in-out infinite;
+    opacity:0;
+  }
+  .cb[data-state="seed"]   .cb-glow{opacity:.40}
+  .cb[data-state="star"]   .cb-glow{opacity:.95}
+  .cb[data-state="planet"] .cb-glow{opacity:.55}
+  .cb[data-state="system"] .cb-glow{opacity:.9}
+
+  /* ── the body core: a shaded sphere, never a flat disc ── */
+  .cb-body{ width:var(--core); height:var(--core); transition:width 1s cubic-bezier(.16,1,.3,1),height 1s cubic-bezier(.16,1,.3,1); transform-style:preserve-3d; }
+  .cb-body>*{ position:absolute; inset:0; margin:auto; }
+  .cb-core{
+    position:absolute; inset:0; border-radius:50%;
+    background:
+      radial-gradient(circle at 33% 27%,
+        var(--hot)  0%,
+        var(--lit)  30%,
+        var(--c)    52%,
+        var(--deep) 78%,
+        var(--abyss) 100%);
+    box-shadow:
+      inset -6px -9px 22px rgba(0,0,0,.55),
+      inset 5px 6px 16px color-mix(in oklab,var(--hot),transparent 35%),
+      0 0 calc(var(--size)*.10) color-mix(in oklab,var(--c),transparent 55%);
+    animation:cbCorePulse 6s ease-in-out infinite;
+    overflow:hidden;
+  }
+  /* self-luminous bodies (star/system) wash out the shadow shading */
+  .cb[data-state="star"]   .cb-core,
+  .cb[data-state="system"] .cb-core{
+    box-shadow:
+      inset 0 0 calc(var(--size)*.06) color-mix(in oklab,var(--hot),transparent 10%),
+      0 0 calc(var(--size)*.5) color-mix(in oklab,var(--c),transparent 30%),
+      0 0 calc(var(--size)*.18) #fff6;
+    background:
+      radial-gradient(circle at 50% 45%, #fff 0%, var(--hot) 26%, var(--c) 60%, var(--deep) 100%);
+  }
+
+  /* surface texture — plasma for stars, cloud-banding for planets */
+  .cb-surface{
+    position:absolute; inset:0; border-radius:50%;
+    opacity:0; mix-blend-mode:screen;
+  }
+  .cb[data-state="star"] .cb-surface,
+  .cb[data-state="system"] .cb-surface{
+    opacity:.75; mix-blend-mode:screen;
+    background:radial-gradient(circle at 50% 50%,
+       color-mix(in oklab,var(--hot),transparent 0%) 0%,
+       color-mix(in oklab,var(--c),transparent 30%) 45%,
+       transparent 72%);
+    filter:url(#cb-plasma) brightness(1.15);
+    animation:cbSpin 18s linear infinite;
+  }
+  .cb[data-state="planet"] .cb-surface{
+    opacity:.5; mix-blend-mode:overlay;
+    background:
+      repeating-linear-gradient(8deg,
+        color-mix(in oklab,var(--c2),transparent 35%) 0 6%,
+        transparent 6% 13%),
+      radial-gradient(circle at 60% 40%, color-mix(in oklab,var(--c2),transparent 55%), transparent 60%);
+    filter:url(#cb-clouds);
+    animation:cbSpin 46s linear infinite;
+  }
+  /* day/night terminator — only for lit-from-outside bodies */
+  .cb-shade{
+    position:absolute; inset:0; border-radius:50%;
+    background:linear-gradient(104deg, transparent 32%, rgba(2,3,10,.0) 40%, rgba(2,3,10,.62) 86%);
+    mix-blend-mode:multiply; opacity:0; transition:opacity 1s ease;
+  }
+  .cb[data-state="planet"] .cb-shade{opacity:1}
+  .cb[data-state="seed"]   .cb-shade{opacity:.7}
+  /* specular glint */
+  .cb-spec{
+    position:absolute; width:34%; height:34%; left:24%; top:18%; border-radius:50%;
+    background:radial-gradient(circle, rgba(255,255,255,.9), rgba(255,255,255,0) 62%);
+    filter:blur(2px); opacity:0; transition:opacity 1s ease;
+  }
+  .cb[data-state="planet"] .cb-spec,
+  .cb[data-state="seed"]   .cb-spec{opacity:.85}
+
+  /* atmosphere rim-light */
+  .cb-atmo{
+    width:calc(var(--core) + 9%); height:calc(var(--core) + 9%);
+    border-radius:50%; opacity:0;
+    background:radial-gradient(circle, transparent 58%,
+       color-mix(in oklab,var(--c2),transparent 30%) 70%,
+       color-mix(in oklab,var(--c2),transparent 55%) 78%, transparent 84%);
+    filter:blur(1px);
+    animation:cbBreathe 6.5s ease-in-out infinite;
+  }
+  .cb[data-state="planet"] .cb-atmo{opacity:1}
+  .cb[data-state="system"] .cb-atmo{opacity:.5}
+
+  /* ── star corona + anamorphic flare ── */
+  .cb-corona{
+    width:120%; height:120%; border-radius:50%; opacity:0;
+    background:radial-gradient(circle,
+       color-mix(in oklab,var(--hot),transparent 35%) 0%,
+       color-mix(in oklab,var(--c),transparent 55%) 28%,
+       color-mix(in oklab,var(--c),transparent 80%) 46%, transparent 64%);
+    filter:url(#cb-plasma) blur(2px);
+    mix-blend-mode:screen;
+    animation:cbSpin 26s linear infinite reverse, cbCoronaPulse 5s ease-in-out infinite;
+  }
+  .cb[data-state="star"]   .cb-corona{opacity:.9}
+  .cb[data-state="system"] .cb-corona{opacity:.6}
+  .cb[data-state="seed"]   .cb-corona{opacity:.18}
+  .cb-flare{
+    width:230%; height:5%; border-radius:50%; opacity:0;
+    background:linear-gradient(90deg, transparent, color-mix(in oklab,var(--hot),transparent 30%) 35%,
+              #fff 50%, color-mix(in oklab,var(--hot),transparent 30%) 65%, transparent);
+    filter:blur(2px); mix-blend-mode:screen;
+    animation:cbFlarePulse 5s ease-in-out infinite;
+  }
+  .cb[data-state="star"]   .cb-flare{opacity:.85}
+  .cb[data-state="system"] .cb-flare{opacity:.4}
+
+  /* ── diffraction spikes (4-point burst) ── */
+  .cb-spikes{ width:100%; height:100%; opacity:0; animation:cbSpikeRot 24s linear infinite; }
+  .cb-spikes::before,.cb-spikes::after{
+    content:""; position:absolute; left:50%; top:50%; border-radius:50%;
+    background:linear-gradient(var(--ang,0deg), transparent, color-mix(in oklab,var(--hot),transparent 20%) 42%,
+              #fff 50%, color-mix(in oklab,var(--hot),transparent 20%) 58%, transparent);
+    filter:blur(.6px); mix-blend-mode:screen;
+    animation:cbSpikeBeat 4.2s ease-in-out infinite;
+  }
+  .cb-spikes::before{ width:3px; height:235%; transform:translate(-50%,-50%); }
+  .cb-spikes::after { width:235%; height:3px; transform:translate(-50%,-50%); }
+  .cb[data-state="star"]   .cb-spikes{opacity:1}
+  .cb[data-state="seed"]   .cb-spikes{opacity:.45; transform:scale(.5)}
+  .cb[data-state="system"] .cb-spikes{opacity:.35; transform:scale(.7)}
+
+  /* ── Saturn-style tilted ring (planet) ── */
+  .cb-ring,.cb-ringfront{ width:96%; height:96%; opacity:0; transform-style:preserve-3d; transform:rotateX(73deg) rotateZ(-12deg); }
+  .cb-ring  i,.cb-ringfront i{
+    position:absolute; inset:0; border-radius:50%; display:block;
+    background:
+      repeating-radial-gradient(circle at 50% 50%,
+        transparent 0 1.2%,
+        color-mix(in oklab,var(--c2),transparent 40%) 1.2% 2%,
+        transparent 2% 3.4%,
+        color-mix(in oklab,var(--c2),transparent 65%) 3.4% 4.2%);
+    -webkit-mask:radial-gradient(circle, transparent 0 55%, #000 56% 92%, transparent 93%);
+            mask:radial-gradient(circle, transparent 0 55%, #000 56% 92%, transparent 93%);
+    box-shadow:0 0 18px color-mix(in oklab,var(--c2),transparent 60%);
+    animation:cbSpin 16s linear infinite;
+  }
+  .cb-ringfront{ display:none; }
+  .cb[data-state="planet"] .cb-ring{opacity:1}
+  .cb[data-state="system"] .cb-ring{opacity:.35}
+
+  /* ── orbital system (system state) ── */
+  .cb-nebula{ width:150%; height:150%; opacity:0; transform:rotateX(74deg); transform-style:preserve-3d; }
+  .cb-nebula i{
+    position:absolute; inset:0; border-radius:50%; display:block;
+    background:
+      conic-gradient(from 0deg,
+        color-mix(in oklab,var(--c),transparent 55%),
+        color-mix(in oklab,var(--c2),transparent 75%),
+        color-mix(in oklab,var(--c),transparent 60%),
+        color-mix(in oklab,var(--c2),transparent 80%),
+        color-mix(in oklab,var(--c),transparent 55%)),
+      radial-gradient(circle, #fff8 0%, transparent 30%);
+    -webkit-mask:radial-gradient(circle, #000 0%, #000 22%, transparent 64%);
+            mask:radial-gradient(circle, #000 0%, #000 22%, transparent 64%);
+    filter:url(#cb-neb) blur(3px);
+    animation:cbSpin 50s linear infinite;
+  }
+  .cb[data-state="system"] .cb-nebula{opacity:.55}
+
+  .cb-orbit{ opacity:0; border:0.5px solid color-mix(in oklab,var(--c2),transparent 72%);
+    border-radius:50%; transform-style:preserve-3d; }
+  .cb-orbit.o1{ width:56%;  height:56%;  transform:rotateX(70deg) rotateZ(6deg); }
+  .cb-orbit.o2{ width:78%;  height:78%;  transform:rotateX(66deg) rotateZ(-14deg); }
+  .cb-orbit.o3{ width:100%; height:100%; transform:rotateX(72deg) rotateZ(22deg); }
+  .cb-orbit i{ position:absolute; inset:0; display:block; transform-style:preserve-3d; }
+  .cb-orbit.o1 i{ animation:cbSpin 9s  linear infinite; }
+  .cb-orbit.o2 i{ animation:cbSpin 15s linear infinite reverse; }
+  .cb-orbit.o3 i{ animation:cbSpin 24s linear infinite; }
+  .cb-sat{
+    position:absolute; left:50%; top:0; width:11%; height:11%; border-radius:50%;
+    transform:translate(-50%,-50%) rotateX(-70deg);
+    background:radial-gradient(circle at 35% 30%, #fff, var(--c2) 55%, color-mix(in oklab,var(--c2),#000 55%) 100%);
+    box-shadow:0 0 10px color-mix(in oklab,var(--c2),transparent 40%);
+  }
+  .cb-orbit.o1 .cb-sat{ background:radial-gradient(circle at 35% 30%, #fff, var(--c) 55%, var(--deep) 100%); }
+  .cb-orbit.o3 .cb-sat{ width:8%; height:8%; }
+  .cb[data-state="system"] .cb-orbit{opacity:1}
+
+  /* ── moon (planet) ── */
+  .cb-moon{ width:calc(var(--core) + 58%); height:calc(var(--core) + 58%); opacity:0; transform:rotateX(64deg) rotateZ(18deg); transform-style:preserve-3d; }
+  .cb-moon i{ position:absolute; inset:0; display:block; animation:cbSpin 12s linear infinite; transform-style:preserve-3d; }
+  .cb-moon i::after{
+    content:""; position:absolute; left:50%; top:0; width:9%; height:9%; border-radius:50%;
+    transform:translate(-50%,-50%) rotateX(-64deg);
+    background:radial-gradient(circle at 34% 30%, #fff, #cdc9e6 50%, #4a4660 100%);
+    box-shadow:0 0 8px rgba(255,255,255,.35);
+  }
+  .cb[data-state="planet"] .cb-moon{opacity:1}
+
+  /* ── sparkles / dust (seed + star) ── */
+  .cb-sparkles{ width:200%; height:200%; opacity:0; }
+  .cb-sparkles span{
+    position:absolute; width:2px; height:2px; border-radius:50%; background:#fff;
+    box-shadow:0 0 6px #fff;
+    animation:cbTwinkle 3.4s ease-in-out infinite;
+  }
+  .cb-sparkles span:nth-child(1){left:18%;top:30%; animation-delay:.0s}
+  .cb-sparkles span:nth-child(2){left:78%;top:22%; animation-delay:.6s}
+  .cb-sparkles span:nth-child(3){left:66%;top:74%; animation-delay:1.2s}
+  .cb-sparkles span:nth-child(4){left:28%;top:68%; animation-delay:1.8s}
+  .cb-sparkles span:nth-child(5){left:50%;top:14%; animation-delay:2.4s}
+  .cb-sparkles span:nth-child(6){left:86%;top:54%; animation-delay:.9s}
+  .cb-sparkles span:nth-child(7){left:10%;top:50%; animation-delay:1.5s}
+  .cb[data-state="seed"] .cb-sparkles{opacity:.9}
+  .cb[data-state="star"] .cb-sparkles{opacity:.7}
+
+  /* ── ignition flash + shockwave (transition only) ── */
+  .cb-flash,.cb-shock{ width:60%; height:60%; border-radius:50%; opacity:0; pointer-events:none; }
+  .cb-flash{ background:radial-gradient(circle,#fff 0%, color-mix(in oklab,var(--c),transparent 20%) 40%, transparent 70%); mix-blend-mode:screen; }
+  .cb-shock{ border:1.5px solid #fff; }
+  .cb.cb-igniting .cb-flash{ animation:cbFlash .9s cubic-bezier(.2,.8,.3,1) both; }
+  .cb.cb-igniting .cb-shock{ animation:cbShock .9s cubic-bezier(.2,.8,.3,1) both; }
+
+  /* ── still variant: calm, static bodies for dense lists ── */
+  .cb-still *{ animation:none !important; }
+  .cb-still .cb-surface,.cb-still .cb-corona,.cb-still .cb-nebula{ filter:none; }
+
+  /* ── keyframes ── */
+  @keyframes cbBreathe{ 0%,100%{opacity:var(--o,1); transform:scale(1)} 50%{transform:scale(1.06)} }
+  @keyframes cbCorePulse{ 0%,100%{filter:brightness(1)} 50%{filter:brightness(1.1)} }
+  @keyframes cbCoronaPulse{ 0%,100%{transform:scale(1)} 50%{transform:scale(1.1)} }
+  @keyframes cbFlarePulse{ 0%,100%{transform:scaleX(.92); opacity:.7} 50%{transform:scaleX(1.08); opacity:1} }
+  @keyframes cbSpin{ to{transform:rotate(360deg)} }
+  @keyframes cbSpikeRot{ to{transform:rotate(360deg)} }
+  @keyframes cbSpikeBeat{ 0%,100%{opacity:.65} 50%{opacity:1} }
+  @keyframes cbTwinkle{ 0%,100%{opacity:.15; transform:scale(.6)} 50%{opacity:1; transform:scale(1.3)} }
+  @keyframes cbFlash{ 0%{opacity:0; transform:scale(.3)} 25%{opacity:1} 100%{opacity:0; transform:scale(3.4)} }
+  @keyframes cbShock{ 0%{opacity:0; transform:scale(.2)} 18%{opacity:.9} 100%{opacity:0; transform:scale(4.2)} }
+
+  @media (prefers-reduced-motion: reduce){
+    .cb *{ animation-duration:0.001ms !important; animation-iteration-count:1 !important; }
+  }
 </style>
 </head>
-<body>
-<!--
-  Liquid Glass SVG filters.
-  Chromium supports SVG filters as backdrop-filter, which lets us refract the
-  backdrop through a displacement map — the technique from Apple's iOS 26
-  Liquid Glass (see feTurbulence + feDisplacementMap). Other browsers fall
-  back to the plain blur/saturate defined on .lg.
--->
-<svg aria-hidden="true" focusable="false" style="position:fixed;width:0;height:0;pointer-events:none;" color-interpolation-filters="sRGB">
-  <defs>
-    <!-- Stronger refraction for solid surfaces (dropdown, editor, toolbar) -->
-    <filter id="lg-refract" x="0%" y="0%" width="100%" height="100%">
-      <feTurbulence type="fractalNoise" baseFrequency="0.009 0.013" numOctaves="2" seed="7" result="noise"/>
-      <feGaussianBlur in="noise" stdDeviation="2.2" result="smoothNoise"/>
-      <feDisplacementMap in="SourceGraphic" in2="smoothNoise" scale="34" xChannelSelector="R" yChannelSelector="G" result="refracted"/>
-      <feGaussianBlur in="refracted" stdDeviation="0.35"/>
-    </filter>
-    <!-- Gentler refraction for the top navbar so text stays readable -->
-    <filter id="lg-refract-soft" x="0%" y="0%" width="100%" height="100%">
-      <feTurbulence type="fractalNoise" baseFrequency="0.012 0.02" numOctaves="1" seed="3" result="noise"/>
-      <feGaussianBlur in="noise" stdDeviation="1.6" result="smoothNoise"/>
-      <feDisplacementMap in="SourceGraphic" in2="smoothNoise" scale="16" xChannelSelector="R" yChannelSelector="G"/>
-    </filter>
-  </defs>
-</svg>
-<div id="cursor"></div>
-<canvas id="canvas"></canvas>
+
+<body class="bg-black">
 <div id="root"></div>
 
-<script crossorigin src="https://unpkg.com/react@18.3.1/umd/react.development.js"></script>
-<script crossorigin src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js"></script>
-<!-- Framer Motion UMD (exposes window.Motion). Must load before app.jsx. -->
-<script crossorigin src="https://unpkg.com/framer-motion@10.18.0/dist/framer-motion.js"></script>
-<script src="https://unpkg.com/@babel/standalone@7.29.0/babel.min.js"></script>
+<!-- Turbulence filters used by the cosmic bodies (plasma / clouds / nebula) -->
+<svg width="0" height="0" style="position:absolute" aria-hidden="true"><defs>
+  <filter id="cb-plasma" x="-30%" y="-30%" width="160%" height="160%">
+    <feTurbulence type="fractalNoise" baseFrequency="0.013 0.9" numOctaves="3" seed="4" result="n">
+      <animate attributeName="baseFrequency" dur="16s" values="0.013 0.9;0.022 0.66;0.013 0.9" repeatCount="indefinite"/>
+    </feTurbulence>
+    <feDisplacementMap in="SourceGraphic" in2="n" scale="16" xChannelSelector="R" yChannelSelector="G"/>
+  </filter>
+  <filter id="cb-clouds" x="-20%" y="-20%" width="140%" height="140%">
+    <feTurbulence type="fractalNoise" baseFrequency="0.55 0.22" numOctaves="3" seed="9" result="n">
+      <animate attributeName="seed" dur="44s" values="0;26" repeatCount="indefinite"/>
+    </feTurbulence>
+    <feDisplacementMap in="SourceGraphic" in2="n" scale="9"/>
+  </filter>
+  <filter id="cb-neb" x="-30%" y="-30%" width="160%" height="160%">
+    <feTurbulence type="fractalNoise" baseFrequency="0.02 0.05" numOctaves="4" seed="2" result="n">
+      <animate attributeName="seed" dur="70s" values="0;36" repeatCount="indefinite"/>
+    </feTurbulence>
+    <feDisplacementMap in="SourceGraphic" in2="n" scale="26"/>
+  </filter>
+</defs></svg>
 
-<script type="text/babel" data-presets="react" src="/icons.jsx"></script>
-<script type="text/babel" data-presets="react" src="/canvas.jsx"></script>
-<script type="text/babel" data-presets="react" src="/app.jsx"></script>
+<script src="https://unpkg.com/react@18.3.1/umd/react.development.js" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/react-dom@18.3.1/umd/react-dom.development.js" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/@babel/standalone@7.29.0/babel.min.js" crossorigin="anonymous"></script>
+<script src="https://unpkg.com/framer-motion@11.11.17/dist/framer-motion.js"></script>
+<script>
+  window.Motion = window.FramerMotion || window.Motion;
+  const _err = console.error;
+  console.error = function (...args) {
+    const msg = args[0];
+    if (typeof msg === 'string' && (msg.includes('unique "key" prop') || msg.includes('key='))) return;
+    return _err.apply(console, args);
+  };
+</script>
+
+<script type="text/babel" data-presets="react" src="/landing-helpers.jsx"></script>
+<script type="text/babel" data-presets="react" src="/landing-sections.jsx"></script>
+<script type="text/babel" data-presets="react" src="/page-shared.jsx"></script>
+<script type="text/babel" data-presets="react" src="/page-constellations.jsx"></script>
+<script type="text/babel" data-presets="react" src="/page-evolution.jsx"></script>
+<script type="text/babel" data-presets="react" src="/page-notebook.jsx"></script>
+<script type="text/babel" data-presets="react" src="/landing-app.jsx"></script>
 </body>
 </html>

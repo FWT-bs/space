@@ -6,12 +6,67 @@
 const STAR_COLORS = ['#e8e4df', '#a5b4fc', '#c4b5fd', '#93c5fd', '#fcd34d', '#fca5a5', '#86efac', '#fdba74'];
 
 const hexToRgba = (hex, a = 1) => {
-  const h = hex.replace('#', '');
+  let h = String(hex).replace('#', '');
+  // Expand 3-digit shorthand (#fff → ffffff). Without this, a value like
+  // '#fff' parsed the blue channel from an empty substring → NaN →
+  // 'rgba(255,15,NaN,..)', which makes CanvasGradient.addColorStop THROW.
+  // That throw used to kill the whole render loop mid-evolution (the freeze).
+  if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
   const r = parseInt(h.substring(0, 2), 16);
   const g = parseInt(h.substring(2, 4), 16);
   const b = parseInt(h.substring(4, 6), 16);
+  if (Number.isNaN(r) || Number.isNaN(g) || Number.isNaN(b)) return `rgba(255,255,255,${a})`;
   return `rgba(${r},${g},${b},${a})`;
 };
+
+// ── color helpers for layered body shading (mirrors the .cb component) ──
+const _rgbArr = (hex) => {
+  let h = String(hex).replace('#', '');
+  if (h.length === 3) h = h[0] + h[0] + h[1] + h[1] + h[2] + h[2];
+  const n = parseInt(h, 16);
+  if (Number.isNaN(n)) return [255, 255, 255];
+  return [(n >> 16) & 255, (n >> 8) & 255, n & 255];
+};
+const _mix = (a, b, t) => [
+  Math.round(a[0] + (b[0] - a[0]) * t),
+  Math.round(a[1] + (b[1] - a[1]) * t),
+  Math.round(a[2] + (b[2] - a[2]) * t),
+];
+const _rgba = (c, a) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
+const _WHITE = [255, 255, 255], _BLACK = [0, 0, 0];
+// complementary accent hue per base color (rings / atmosphere / satellites)
+const BODY_C2 = {
+  '#e8e4df': '#a5b4fc', '#a5b4fc': '#c4b5fd', '#c4b5fd': '#fca5a5', '#93c5fd': '#a5b4fc',
+  '#fcd34d': '#fdba74', '#fca5a5': '#f0abfc', '#86efac': '#67e8f9', '#fdba74': '#fcd34d',
+};
+
+// ── Proportional celestial scale ─────────────────────────────────
+// Each stage owns a distinct size band, so the hierarchy is always legible:
+// the brightest star is still smaller than the faintest planet, which is still
+// smaller than the smallest solar system. A per-thought `vigor` (0..1, set at
+// birth from how long you held to seed it) only nudges a body *within* its own
+// band — it can never let a star rival a system.
+const STAGE_SIZE = {
+  seed:         [3.5, 5],
+  star:         [6.5, 9.5],
+  planet:       [13, 17],
+  solar_system: [22, 28],
+  trashed:      [3, 4],
+};
+const clamp01 = v => Math.max(0, Math.min(1, v));
+const sizeForStage = (stage, vigor = 0.5) => {
+  const band = STAGE_SIZE[stage] || STAGE_SIZE.star;
+  return +(band[0] + clamp01(vigor) * (band[1] - band[0])).toFixed(2);
+};
+// Glow/footprint multiplier per stage — tuned *down* as bodies get bigger so a
+// large system's halo stays luminous without swallowing the screen. The
+// product size*mult still rises monotonically across stages.
+const GLOW_MULT = { seed: 3.2, star: 3.4, planet: 2.8, solar_system: 2.4, trashed: 2.6 };
+
+// Background starfield — fixed, untouchable pinpoints of light. A constant
+// on-screen radius (never scaled by zoom) keeps every star identical and
+// smaller than the tiniest celestial body a user can seed.
+const BG_STAR_R = 0.9;
 
 // ── State ────────────────────────────────────────────────────────
 const galaxyState = {
@@ -27,6 +82,15 @@ const galaxyState = {
   destroying: [],
   evolving: [],
   pendingEvolution: null,
+  backend: {
+    ready: false,
+    mode: 'loading',
+    saving: false,
+    savedAt: null,
+    error: null,
+    account: null,
+    accounts: [],
+  },
   listeners: new Set(),
 };
 
@@ -35,16 +99,104 @@ const subscribe = (fn) => { galaxyState.listeners.add(fn); return () => galaxySt
 
 // ── Persistence ──────────────────────────────────────────────────
 const STORAGE_KEY = 'cosmicmind_v2';
-const persist = () => {
-  try {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(galaxyState.thoughts));
-  } catch (_) {}
+let persistRun = 0;
+
+const normalizeThoughts = thoughts => {
+  const list = Array.isArray(thoughts) ? thoughts : [];
+  // Migrate older galaxies onto the proportional scale. Anything without a
+  // `vigor` gets one derived from its legacy size, then every body is re-sized
+  // to its stage band so old saves immediately look consistent.
+  for (const t of list) {
+    if (t.vigor == null) {
+      const legacy = t.baseSize ?? t.size ?? 6;
+      t.vigor = clamp01((legacy - 3) / 11);
+    }
+    if (t.visits == null) t.visits = t.interactionCount || 0;
+    t.size = sizeForStage(t.state, t.vigor);
+  }
+  return list;
 };
-const load = () => {
+
+const applyBackendSession = session => {
+  galaxyState.thoughts = normalizeThoughts(session?.thoughts || []);
+  galaxyState.selectedId = null;
+  galaxyState.pendingEvolution = null;
+  galaxyState.backend.ready = true;
+  galaxyState.backend.mode = session?.mode || 'indexedDB';
+  galaxyState.backend.saving = false;
+  galaxyState.backend.error = null;
+  galaxyState.backend.account = session?.account || null;
+  galaxyState.backend.accounts = session?.accounts || [];
+};
+
+const loadLegacy = () => {
   try {
     const raw = localStorage.getItem(STORAGE_KEY);
-    if (raw) galaxyState.thoughts = JSON.parse(raw);
+    galaxyState.thoughts = normalizeThoughts(raw ? JSON.parse(raw) : []);
+  } catch (_) {
+    galaxyState.thoughts = [];
+  }
+  galaxyState.backend.ready = true;
+  galaxyState.backend.mode = 'localStorage';
+  galaxyState.backend.account = {
+    id: 'local-storage',
+    name: 'Local Galaxy',
+    fallback: true,
+  };
+  galaxyState.backend.accounts = [galaxyState.backend.account];
+};
+
+const persist = () => {
+  const snapshot = JSON.parse(JSON.stringify(galaxyState.thoughts));
+  const run = ++persistRun;
+  galaxyState.backend.saving = true;
+
+  try {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(snapshot));
   } catch (_) {}
+
+  const backend = window.cosmicMindLocalBackend;
+  if (!backend?.saveGalaxy) {
+    galaxyState.backend.saving = false;
+    galaxyState.backend.savedAt = Date.now();
+    return Promise.resolve();
+  }
+
+  return backend.saveGalaxy(snapshot)
+    .then(info => {
+      if (run !== persistRun) return;
+      const savedAt = info?.updatedAt || Date.now();
+      galaxyState.backend.saving = false;
+      galaxyState.backend.savedAt = savedAt;
+      galaxyState.backend.error = null;
+      if (galaxyState.backend.account) {
+        galaxyState.backend.account = {
+          ...galaxyState.backend.account,
+          updatedAt: savedAt,
+          thoughtCount: info?.thoughtCount ?? snapshot.length,
+        };
+      }
+      notify();
+    })
+    .catch(err => {
+      if (run !== persistRun) return;
+      galaxyState.backend.saving = false;
+      galaxyState.backend.error = err?.message || 'Could not save locally.';
+      notify();
+    });
+};
+
+const load = async () => {
+  const backend = window.cosmicMindLocalBackend;
+  if (backend?.init) {
+    try {
+      applyBackendSession(await backend.init());
+      return;
+    } catch (err) {
+      galaxyState.backend.error = err?.message || 'Could not open local backend.';
+    }
+  }
+  loadLegacy();
 };
 
 // ── Actions ──────────────────────────────────────────────────────
@@ -54,8 +206,8 @@ const uuid = () => 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => 
 });
 
 const actions = {
-  addThought(x, y, size) {
-    const s = Math.max(3, Math.min(size, 14));
+  addThought(x, y, vigor = 0.5) {
+    const v = clamp01(vigor);
     const t = {
       id: uuid(),
       title: '', content: '',
@@ -63,11 +215,12 @@ const actions = {
       position: { x, y },
       state: 'seed',
       brightness: 0.85,
-      size: s,
-      baseSize: s,
+      vigor: v,
+      size: sizeForStage('seed', v),
       color: STAR_COLORS[Math.floor(Math.random()*STAR_COLORS.length)],
       tags: [],
       interactionCount: 0,
+      visits: 0,
       lastInteraction: Date.now(),
     };
     galaxyState.thoughts.push(t);
@@ -81,6 +234,15 @@ const actions = {
     Object.assign(t, patch);
     t.interactionCount++;
     t.lastInteraction = Date.now();
+    persist(); notify();
+  },
+  // Records that an idea was opened — this is how a thought "gains mass as you
+  // return to it". Called once per editor open; never bumps edit count.
+  visit(id) {
+    const t = galaxyState.thoughts.find(t=>t.id===id);
+    if (!t) return;
+    t.visits = (t.visits || 0) + 1;
+    t.lastOpenedAt = Date.now();
     persist(); notify();
   },
   trash(id) {
@@ -108,10 +270,9 @@ const actions = {
   evolve(id, newState) {
     const t = galaxyState.thoughts.find(t=>t.id===id);
     if (!t) return;
-    if (t.baseSize == null) t.baseSize = t.size;
-    const mult = { seed: 1, star: 1, planet: 1.6, solar_system: 2.2, trashed: 1 };
+    if (t.vigor == null) t.vigor = clamp01(((t.baseSize ?? t.size ?? 6) - 3) / 11);
     t.state = newState;
-    t.size = t.baseSize * (mult[newState] ?? 1);
+    t.size = sizeForStage(newState, t.vigor);
     t.brightness = newState==='trashed' ? 0.3 : 0.9;
     persist(); notify();
   },
@@ -151,9 +312,8 @@ const actions = {
       }
       return;
     }
-    if (t.baseSize == null) t.baseSize = t.size;
-    const mult = { seed: 1, star: 1, planet: 1.6, solar_system: 2.2, trashed: 1 };
-    const toSize = t.baseSize * (mult[toState] ?? 1);
+    if (t.vigor == null) t.vigor = clamp01(((t.baseSize ?? t.size ?? 6) - 3) / 11);
+    const toSize = sizeForStage(toState, t.vigor);
     galaxyState.evolving.push({
       thoughtId: id, startTime: performance.now(),
       x: t.position.x, y: t.position.y,
@@ -163,6 +323,82 @@ const actions = {
     if (window.__CM_DEBUG__) console.log('[canvas] evolve queued →', toState);
   },
   setPendingEvolution(pe) { galaxyState.pendingEvolution = pe; notify(); },
+  async createLocalAccount(name) {
+    const backend = window.cosmicMindLocalBackend;
+    if (!backend?.createAccount) return;
+    galaxyState.backend.saving = true;
+    galaxyState.backend.error = null;
+    notify();
+    try {
+      applyBackendSession(await backend.createAccount(name));
+    } catch (err) {
+      galaxyState.backend.error = err?.message || 'Could not create local account.';
+      throw err;
+    } finally {
+      galaxyState.backend.saving = false;
+      notify();
+    }
+  },
+  async importObsidianVault(files) {
+    const backend = window.cosmicMindLocalBackend;
+    const importer = window.cosmicMindObsidianImport;
+    if (!backend?.createAccountFromThoughts) throw new Error('Local account import is unavailable.');
+    if (!importer) throw new Error('Obsidian importer is unavailable.');
+    galaxyState.backend.saving = true;
+    galaxyState.backend.error = null;
+    notify();
+    try {
+      const result = await importer(files);
+      applyBackendSession(await backend.createAccountFromThoughts(result.accountName, result.thoughts));
+      return result.summary;
+    } catch (err) {
+      galaxyState.backend.error = err?.message || 'Could not import Obsidian vault.';
+      throw err;
+    } finally {
+      galaxyState.backend.saving = false;
+      notify();
+    }
+  },
+  async signInLocal(accountId) {
+    const backend = window.cosmicMindLocalBackend;
+    if (!backend?.signIn || !accountId || accountId === galaxyState.backend.account?.id) return;
+    galaxyState.backend.saving = true;
+    galaxyState.backend.error = null;
+    notify();
+    try {
+      await persist();
+      applyBackendSession(await backend.signIn(accountId));
+    } catch (err) {
+      galaxyState.backend.error = err?.message || 'Could not open local account.';
+      throw err;
+    } finally {
+      galaxyState.backend.saving = false;
+      notify();
+    }
+  },
+  async exportBackup() {
+    const backend = window.cosmicMindLocalBackend;
+    if (!backend?.exportBackup) throw new Error('Local backup is unavailable.');
+    await persist();
+    return backend.exportBackup();
+  },
+  async importBackup(fileOrText) {
+    const backend = window.cosmicMindLocalBackend;
+    if (!backend?.importBackup) throw new Error('Local import is unavailable.');
+    galaxyState.backend.saving = true;
+    galaxyState.backend.error = null;
+    notify();
+    try {
+      const text = typeof fileOrText === 'string' ? fileOrText : await fileOrText.text();
+      applyBackendSession(await backend.importBackup(text));
+    } catch (err) {
+      galaxyState.backend.error = err?.message || 'Could not import backup.';
+      throw err;
+    } finally {
+      galaxyState.backend.saving = false;
+      notify();
+    }
+  },
 };
 
 // ── Engine ──────────────────────────────────────────────────────
@@ -179,16 +415,14 @@ const galaxyEngine = {
 
   init() {
     this.bg = [];
-    for (let i = 0; i < 420; i++) {
+    for (let i = 0; i < 240; i++) {
       this.bg.push({
         x: Math.random()*6000 - 3000,
         y: Math.random()*6000 - 3000,
-        size: Math.random()*1.3 + 0.2,
-        opacity: Math.random()*0.5 + 0.05,
+        opacity: Math.random()*0.42 + 0.05,
         speed: Math.random()*0.07 + 0.005,
         angle: Math.random()*Math.PI*2,
         twinkleOffset: Math.random()*1000,
-        hue: Math.random() > 0.92 ? 'tint' : 'white',
       });
     }
   },
@@ -233,8 +467,17 @@ const galaxyEngine = {
     const render = (now) => {
       const dt = Math.min((now - last) / 16.67, 3);
       last = now;
-      this.draw(now, dt);
-      requestAnimationFrame(render);
+      // Resilience: a single bad frame must never be able to kill the loop.
+      // requestAnimationFrame is scheduled in `finally` so even an unexpected
+      // throw inside draw() (bad color, divide-by-zero, etc.) just drops one
+      // frame instead of freezing the entire galaxy.
+      try {
+        this.draw(now, dt);
+      } catch (e) {
+        if (window.__CM_DEBUG__) console.error('[canvas] draw() threw — frame skipped', e);
+      } finally {
+        requestAnimationFrame(render);
+      }
     };
     requestAnimationFrame(render);
 
@@ -265,6 +508,207 @@ const galaxyEngine = {
     return p;
   },
 
+  // ── Cosmic body — layered, shaded celestial bodies that mirror the .cb
+  // DOM/SVG component used on the lens pages, rendered here in canvas 2D so
+  // the galaxy reads in the same visual language: shaded spheres with a
+  // day/night terminator, white-hot plasma stars with diffraction spikes +
+  // an anamorphic flare, ringed planets with a moon, and orbiting systems.
+  drawCosmicBody(ctx, x, y, R, t, now, opts) {
+    const { glowR, pulse, isSel, isDrag } = opts;
+    const state = t.state;
+    const bright = t.brightness ?? 1;
+    const emph = (isSel || isDrag) ? 1.18 : 1;
+
+    const rgb = _rgbArr(t.color);
+    const hot = _mix(rgb, _WHITE, 0.72);
+    const lit = _mix(rgb, _WHITE, 0.12);
+    const deep = _mix(rgb, _BLACK, 0.46);
+    const abyss = _mix(rgb, _BLACK, 0.82);
+    const c2 = _rgbArr(BODY_C2[t.color] || '#c4b5fd');
+
+    // ── ambient glow (all states) ──
+    const glowA = (state === 'star' ? 0.5 : state === 'solar_system' ? 0.42 : state === 'planet' ? 0.32 : 0.26) * bright * emph;
+    const halo = ctx.createRadialGradient(x, y, 0, x, y, glowR);
+    halo.addColorStop(0, _rgba(rgb, glowA));
+    halo.addColorStop(0.32, _rgba(rgb, glowA * 0.28));
+    halo.addColorStop(1, _rgba(rgb, 0));
+    ctx.beginPath(); ctx.arc(x, y, glowR, 0, Math.PI * 2); ctx.fillStyle = halo; ctx.fill();
+
+    // Tiny bodies (galaxy zoomed out): keep it cheap — a lit core only.
+    if (R < 1.8) {
+      const c = ctx.createRadialGradient(x, y, 0, x, y, R * 1.4);
+      c.addColorStop(0, _rgba(_WHITE, 0.95 * bright));
+      c.addColorStop(0.6, _rgba(rgb, 0.7 * bright));
+      c.addColorStop(1, _rgba(rgb, 0));
+      ctx.beginPath(); ctx.arc(x, y, R * 1.4, 0, Math.PI * 2); ctx.fillStyle = c; ctx.fill();
+      return;
+    }
+
+    // shaded sphere (light from upper-left) — used by every body's core
+    const sphere = (cx, cy, r, luminous) => {
+      const g = ctx.createRadialGradient(cx - r * 0.32, cy - r * 0.34, r * 0.05, cx, cy, r);
+      if (luminous) {
+        g.addColorStop(0, _rgba(_WHITE, 1));
+        g.addColorStop(0.26, _rgba(hot, 1));
+        g.addColorStop(0.6, _rgba(rgb, 1));
+        g.addColorStop(1, _rgba(deep, 1));
+      } else {
+        g.addColorStop(0, _rgba(hot, 1));
+        g.addColorStop(0.3, _rgba(lit, 1));
+        g.addColorStop(0.52, _rgba(rgb, 1));
+        g.addColorStop(0.78, _rgba(deep, 1));
+        g.addColorStop(1, _rgba(abyss, 1));
+      }
+      ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.fillStyle = g; ctx.fill();
+    };
+    // day/night terminator on lit-from-outside bodies
+    const terminator = (cx, cy, r, amt) => {
+      ctx.save();
+      ctx.beginPath(); ctx.arc(cx, cy, r, 0, Math.PI * 2); ctx.clip();
+      const tg = ctx.createLinearGradient(cx - r, cy - r, cx + r, cy + r);
+      tg.addColorStop(0.3, 'rgba(2,3,10,0)');
+      tg.addColorStop(1, `rgba(2,3,10,${amt})`);
+      ctx.fillStyle = tg; ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+      ctx.restore();
+    };
+    const specular = (cx, cy, r) => {
+      const s = ctx.createRadialGradient(cx - r * 0.34, cy - r * 0.4, 0, cx - r * 0.34, cy - r * 0.4, r * 0.5);
+      s.addColorStop(0, 'rgba(255,255,255,0.85)');
+      s.addColorStop(1, 'rgba(255,255,255,0)');
+      ctx.beginPath(); ctx.arc(cx - r * 0.34, cy - r * 0.4, r * 0.5, 0, Math.PI * 2); ctx.fillStyle = s; ctx.fill();
+    };
+    // twinkling dust motes (seed/star)
+    const sparkles = (n, spread, baseA) => {
+      ctx.save(); ctx.globalCompositeOperation = 'lighter';
+      for (let i = 0; i < n; i++) {
+        const a0 = (i / n) * Math.PI * 2 + t.createdAt * 0.0007;
+        const rr = spread * (0.5 + ((i * 53) % 100) / 100 * 0.7);
+        const tw = Math.sin(now * 0.0026 + i * 1.7) * 0.5 + 0.5;
+        const px = x + Math.cos(a0 + now * 0.00012) * rr;
+        const py = y + Math.sin(a0 + now * 0.00012) * rr;
+        ctx.beginPath(); ctx.arc(px, py, Math.max(0.5, R * 0.07), 0, Math.PI * 2);
+        ctx.fillStyle = `rgba(255,255,255,${baseA * tw})`; ctx.fill();
+      }
+      ctx.restore();
+    };
+    // 4-point diffraction spikes + anamorphic flare (stars)
+    const spikes = (len, w, a, rot) => {
+      ctx.save(); ctx.globalCompositeOperation = 'lighter';
+      ctx.translate(x, y); ctx.rotate(rot);
+      const beam = (vert) => {
+        const g = vert
+          ? ctx.createLinearGradient(0, -len, 0, len)
+          : ctx.createLinearGradient(-len, 0, len, 0);
+        g.addColorStop(0, _rgba(hot, 0));
+        g.addColorStop(0.42, _rgba(hot, a * 0.5));
+        g.addColorStop(0.5, `rgba(255,255,255,${a})`);
+        g.addColorStop(0.58, _rgba(hot, a * 0.5));
+        g.addColorStop(1, _rgba(hot, 0));
+        ctx.fillStyle = g;
+        ctx.beginPath();
+        if (vert) { ctx.moveTo(0, -len); ctx.lineTo(w, 0); ctx.lineTo(0, len); ctx.lineTo(-w, 0); }
+        else { ctx.moveTo(-len, 0); ctx.lineTo(0, -w); ctx.lineTo(len, 0); ctx.lineTo(0, w); }
+        ctx.closePath(); ctx.fill();
+      };
+      beam(true); beam(false);
+      ctx.restore();
+    };
+    const flare = (len, a) => {
+      ctx.save(); ctx.globalCompositeOperation = 'lighter';
+      const g = ctx.createLinearGradient(x - len, y, x + len, y);
+      g.addColorStop(0, _rgba(hot, 0));
+      g.addColorStop(0.5, `rgba(255,255,255,${a})`);
+      g.addColorStop(1, _rgba(hot, 0));
+      ctx.fillStyle = g;
+      ctx.fillRect(x - len, y - Math.max(0.6, R * 0.12), len * 2, Math.max(1.2, R * 0.24));
+      ctx.restore();
+    };
+    // a tilted ring (planet / system / accretion disc)
+    const tiltedRing = (rx, ry, rot, lw, col, a, a1, a2) => {
+      ctx.save(); ctx.translate(x, y); ctx.rotate(rot);
+      ctx.lineWidth = lw; ctx.lineCap = 'round';
+      ctx.strokeStyle = _rgba(col, a);
+      ctx.beginPath(); ctx.ellipse(0, 0, rx, ry, 0, a1, a2); ctx.stroke();
+      ctx.restore();
+    };
+
+    if (state === 'seed') {
+      // a spark, barely lit — shaded micro-core, terminator, dust, faint glint
+      sparkles(5, R * 2.4, 0.5 * bright);
+      sphere(x, y, R, false);
+      terminator(x, y, R, 0.62);
+      specular(x, y, R);
+      spikes(R * 2.6, Math.max(0.6, R * 0.12), 0.22 * bright, now * 0.00018);
+
+    } else if (state === 'star') {
+      // ignited — corona, white-hot core, spikes, flare, sparkle field
+      ctx.save(); ctx.globalCompositeOperation = 'lighter';
+      const cr = R * 2.4 * pulse;
+      const corona = ctx.createRadialGradient(x, y, R * 0.4, x, y, cr);
+      corona.addColorStop(0, _rgba(hot, 0.5 * bright));
+      corona.addColorStop(0.4, _rgba(rgb, 0.22 * bright));
+      corona.addColorStop(1, _rgba(rgb, 0));
+      ctx.beginPath(); ctx.arc(x, y, cr, 0, Math.PI * 2); ctx.fillStyle = corona; ctx.fill();
+      ctx.restore();
+      const beat = (Math.sin(now * 0.0022 + t.createdAt) * 0.5 + 0.5);
+      spikes(R * 5.2 * pulse, Math.max(0.8, R * 0.16), (0.55 + beat * 0.4) * bright, now * 0.00006);
+      flare(R * 5.6, (0.45 + beat * 0.35) * bright);
+      sphere(x, y, R * pulse, true);
+      sparkles(6, R * 3.2, 0.55 * bright);
+
+    } else if (state === 'planet') {
+      // solid + shaded — back ring, sphere, atmosphere, front ring, moon
+      const rot = -0.34, rx = R * 2.5, ry = R * 0.78;
+      tiltedRing(rx, ry, rot, Math.max(1, R * 0.22), c2, 0.32, Math.PI, Math.PI * 2); // back half
+      sphere(x, y, R, false);
+      terminator(x, y, R, 0.6);
+      // atmosphere rim-light
+      ctx.save(); ctx.globalCompositeOperation = 'lighter';
+      const atmo = ctx.createRadialGradient(x, y, R * 0.82, x, y, R * 1.12);
+      atmo.addColorStop(0, _rgba(c2, 0));
+      atmo.addColorStop(0.7, _rgba(c2, 0.28 * bright));
+      atmo.addColorStop(1, _rgba(c2, 0));
+      ctx.beginPath(); ctx.arc(x, y, R * 1.12, 0, Math.PI * 2); ctx.fillStyle = atmo; ctx.fill();
+      ctx.restore();
+      specular(x, y, R);
+      tiltedRing(rx, ry, rot, Math.max(1, R * 0.24), c2, 0.6, 0, Math.PI); // front half
+      // moon
+      const ma = now * 0.0006 + t.createdAt;
+      const mx = x + Math.cos(ma) * R * 1.9, my = y + Math.sin(ma) * R * 1.9 * 0.5;
+      const mr = Math.max(1, R * 0.22);
+      const mg = ctx.createRadialGradient(mx - mr * 0.3, my - mr * 0.3, 0, mx, my, mr);
+      mg.addColorStop(0, 'rgba(255,255,255,0.95)'); mg.addColorStop(0.55, 'rgba(205,201,230,0.9)'); mg.addColorStop(1, 'rgba(74,70,96,0.9)');
+      ctx.beginPath(); ctx.arc(mx, my, mr, 0, Math.PI * 2); ctx.fillStyle = mg; ctx.fill();
+
+    } else if (state === 'solar_system') {
+      // a sun with worlds — accretion disc, radiant core, tilted orbits + sats
+      ctx.save(); ctx.globalCompositeOperation = 'lighter';
+      const disc = ctx.createRadialGradient(x, y, R * 0.6, x, y, R * 3.2);
+      disc.addColorStop(0, _rgba(hot, 0.3 * bright));
+      disc.addColorStop(0.5, _rgba(c2, 0.12 * bright));
+      disc.addColorStop(1, _rgba(rgb, 0));
+      ctx.translate(x, y); ctx.rotate(0.3); ctx.scale(1, 0.42); ctx.translate(-x, -y);
+      ctx.beginPath(); ctx.arc(x, y, R * 3.2, 0, Math.PI * 2); ctx.fillStyle = disc; ctx.fill();
+      ctx.restore();
+      // three tilted orbits with satellites at varied speeds
+      const orbits = [[1.7, 0.55, 0.0006, 6, c2], [2.5, 0.6, -0.0004, 15, rgb], [3.4, 0.62, 0.00028, 24, c2]];
+      orbits.forEach(([mul, sq, spd, ph, scol], i) => {
+        const orx = R * mul, ory = R * mul * sq, rot = 0.3 + i * 0.5;
+        tiltedRing(orx, ory, rot, Math.max(0.5, R * 0.05), c2, 0.22, 0, Math.PI * 2);
+        const ang = now * spd + ph;
+        ctx.save(); ctx.translate(x, y); ctx.rotate(rot);
+        const sxp = Math.cos(ang) * orx, syp = Math.sin(ang) * ory;
+        const sr = Math.max(1, R * (i === 2 ? 0.14 : 0.18));
+        const sg = ctx.createRadialGradient(sxp - sr * 0.3, syp - sr * 0.3, 0, sxp, syp, sr);
+        sg.addColorStop(0, 'rgba(255,255,255,0.95)'); sg.addColorStop(0.55, _rgba(scol, 0.95)); sg.addColorStop(1, _rgba(_mix(scol, _BLACK, 0.55), 0.9));
+        ctx.beginPath(); ctx.arc(sxp, syp, sr, 0, Math.PI * 2); ctx.fillStyle = sg; ctx.fill();
+        ctx.restore();
+      });
+      spikes(R * 3.6 * pulse, Math.max(0.7, R * 0.1), 0.3 * bright, now * 0.00005);
+      sphere(x, y, R * pulse, true);
+    }
+  },
+
   draw(now, dt) {
     const ctx = this.ctx;
     const W = this.W(), H = this.H();
@@ -285,25 +729,9 @@ const galaxyEngine = {
     const { camera } = galaxyState;
     ctx.clearRect(0, 0, W, H);
 
-    // Deep gradient backdrop — subtle galactic dust
-    const bgGrad = ctx.createRadialGradient(W*0.5, H*0.45, 0, W*0.5, H*0.45, Math.max(W,H)*0.8);
-    bgGrad.addColorStop(0, 'rgba(20,14,38,0.55)');
-    bgGrad.addColorStop(0.5, 'rgba(8,6,20,0.35)');
-    bgGrad.addColorStop(1, 'rgba(3,4,10,0)');
-    ctx.fillStyle = bgGrad;
+    // Pitch-black void — just the dark, no galactic dust or milky-way haze.
+    ctx.fillStyle = '#000';
     ctx.fillRect(0, 0, W, H);
-
-    // Subtle horizontal "milky way" band
-    const mwGrad = ctx.createLinearGradient(0, H*0.15, 0, H*0.85);
-    mwGrad.addColorStop(0, 'rgba(120,100,180,0)');
-    mwGrad.addColorStop(0.5, 'rgba(120,100,180,0.035)');
-    mwGrad.addColorStop(1, 'rgba(120,100,180,0)');
-    ctx.save();
-    ctx.translate(W/2, H/2);
-    ctx.rotate(-0.32);
-    ctx.fillStyle = mwGrad;
-    ctx.fillRect(-W, -H*0.2, W*2, H*0.4);
-    ctx.restore();
 
     // Cursor gravity well
     const mx = galaxyState.mouseX, my = galaxyState.mouseY;
@@ -325,36 +753,28 @@ const galaxyEngine = {
       }
     }
 
-    // Background stars
+    // Background stars — a fixed-size, untouchable white starfield. They never
+    // scale with zoom and ignore the cursor entirely: constant pinpoints of
+    // light strewn infinitely across the void, each smaller than any body you
+    // can create. Only a slow ambient drift + parallax-on-pan give them life.
+    const parallax = 0.2;
     for (const p of this.bg) {
       p.x += Math.cos(p.angle)*p.speed*dt;
       p.y += Math.sin(p.angle)*p.speed*dt;
-      const parallax = 0.2;
-      let sx = (p.x - camera.x*parallax)*camera.zoom + W/2;
-      let sy = (p.y - camera.y*parallax)*camera.zoom + H/2;
+      // Parallax with camera pan, but never with zoom — on-screen size and
+      // spacing stay identical at every zoom. Wrap keeps the field infinite.
+      let sx = (p.x - camera.x*parallax) + W/2;
+      let sy = (p.y - camera.y*parallax) + H/2;
       if (sx < -100) p.x += 6000;
       if (sx > W+100) p.x -= 6000;
       if (sy < -100) p.y += 6000;
       if (sy > H+100) p.y -= 6000;
 
-      const dxC = sx - mx, dyC = sy - my;
-      const dC = Math.sqrt(dxC*dxC + dyC*dyC);
-      const wellRange = 340;
-      const boost = dC < wellRange ? (1 - dC/wellRange)*0.4 : 0;
-      let drawX = sx, drawY = sy;
-      if (dC < wellRange && dC > 5) {
-        const pull = (1 - dC/wellRange)*3;
-        drawX = sx - (dxC/dC)*pull;
-        drawY = sy - (dyC/dC)*pull;
-      }
-
       const twinkle = Math.sin(now*0.001 + p.twinkleOffset)*0.3 + 0.7;
-      const alpha = Math.min(p.opacity*twinkle + boost, 1);
+      const alpha = Math.min(p.opacity*twinkle, 1);
       ctx.beginPath();
-      ctx.arc(drawX, drawY, p.size + boost*0.8, 0, Math.PI*2);
-      ctx.fillStyle = p.hue === 'tint'
-        ? `rgba(200,190,230,${alpha})`
-        : `rgba(230,225,218,${alpha})`;
+      ctx.arc(sx, sy, BG_STAR_R, 0, Math.PI*2);
+      ctx.fillStyle = `rgba(255,255,255,${alpha})`;
       ctx.fill();
     }
 
@@ -371,94 +791,52 @@ const galaxyEngine = {
       } else { ph.vx = 0; ph.vy = 0; }
     }
 
+    // Imported Obsidian links / future constellations
+    const activeThoughts = galaxyState.thoughts.filter(t => t.state !== 'trashed');
+    const thoughtById = new Map(activeThoughts.map(t => [t.id, t]));
+    const drawnLinks = new Set();
+    ctx.save();
+    ctx.globalCompositeOperation = 'lighter';
+    for (const t of activeThoughts) {
+      if (!Array.isArray(t.links) || t.links.length === 0) continue;
+      const from = this.worldToScreen(t.position.x, t.position.y);
+      for (const targetId of t.links) {
+        const target = thoughtById.get(targetId);
+        if (!target) continue;
+        const key = [t.id, targetId].sort().join('::');
+        if (drawnLinks.has(key)) continue;
+        drawnLinks.add(key);
+        const to = this.worldToScreen(target.position.x, target.position.y);
+        const dx = to.x - from.x, dy = to.y - from.y;
+        const dist = Math.sqrt(dx * dx + dy * dy);
+        if (dist < 8) continue;
+        const alpha = Math.max(0.04, Math.min(0.18, 0.13 * camera.zoom));
+        const grad = ctx.createLinearGradient(from.x, from.y, to.x, to.y);
+        grad.addColorStop(0, hexToRgba(t.color, alpha));
+        grad.addColorStop(0.5, 'rgba(255,255,255,0.08)');
+        grad.addColorStop(1, hexToRgba(target.color, alpha));
+        ctx.beginPath();
+        ctx.moveTo(from.x, from.y);
+        ctx.lineTo(to.x, to.y);
+        ctx.strokeStyle = grad;
+        ctx.lineWidth = Math.max(0.35, Math.min(1.1, camera.zoom * 0.55));
+        ctx.stroke();
+      }
+    }
+    ctx.restore();
+
     // Thoughts
-    for (const t of galaxyState.thoughts) {
-      if (t.state === 'trashed') continue;
+    for (const t of activeThoughts) {
       const scr = this.worldToScreen(t.position.x, t.position.y);
       const sz = t.size * camera.zoom;
       const isDrag = galaxyState.drag?.thoughtId === t.id;
       const isSel = galaxyState.selectedId === t.id;
       const pulse = isDrag ? 1.05 : Math.sin(now*0.0015 + t.createdAt*0.001)*0.12 + 0.9;
-      const glowR = sz * (t.state==='planet'?4:t.state==='solar_system'?5:3.4) * pulse;
+      const glowR = sz * (GLOW_MULT[t.state] ?? 3.4) * pulse;
 
-      // Outer halo
-      const halo = ctx.createRadialGradient(scr.x, scr.y, 0, scr.x, scr.y, glowR);
-      halo.addColorStop(0, hexToRgba(t.color, (isDrag||isSel?0.55:0.4)*t.brightness));
-      halo.addColorStop(0.4, hexToRgba(t.color, 0.1*t.brightness));
-      halo.addColorStop(1, hexToRgba(t.color, 0));
-      ctx.beginPath(); ctx.arc(scr.x, scr.y, glowR, 0, Math.PI*2);
-      ctx.fillStyle = halo; ctx.fill();
-
-      // Core
-      const core = ctx.createRadialGradient(scr.x, scr.y, 0, scr.x, scr.y, sz*pulse);
-      core.addColorStop(0, hexToRgba('#ffffff', 0.98*t.brightness));
-      core.addColorStop(0.5, hexToRgba(t.color, 0.75*t.brightness));
-      core.addColorStop(1, hexToRgba(t.color, 0.12));
-      ctx.beginPath(); ctx.arc(scr.x, scr.y, sz*pulse, 0, Math.PI*2);
-      ctx.fillStyle = core; ctx.fill();
-
-      // Cross flare
-      if (t.brightness > 0.6 && sz > 2) {
-        ctx.save();
-        ctx.globalAlpha = t.brightness*0.18*pulse;
-        ctx.strokeStyle = t.color; ctx.lineWidth = 0.5;
-        const fL = sz*4.5;
-        ctx.beginPath();
-        ctx.moveTo(scr.x-fL, scr.y); ctx.lineTo(scr.x+fL, scr.y);
-        ctx.moveTo(scr.x, scr.y-fL); ctx.lineTo(scr.x, scr.y+fL);
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      // Seed ring (dashed)
-      if (t.state === 'seed' && sz > 1.2) {
-        ctx.save();
-        ctx.globalAlpha = 0.4;
-        ctx.strokeStyle = t.color; ctx.lineWidth = 0.5;
-        ctx.setLineDash([2, 3]);
-        ctx.beginPath(); ctx.arc(scr.x, scr.y, sz*2.6*pulse, 0, Math.PI*2); ctx.stroke();
-        ctx.restore();
-      }
-
-      // Star faint ring
-      if (t.state === 'star' && sz > 1.5) {
-        ctx.save();
-        ctx.globalAlpha = (isDrag||isSel?0.22:0.09) * t.brightness;
-        ctx.strokeStyle = t.color; ctx.lineWidth = 0.5;
-        ctx.beginPath(); ctx.arc(scr.x, scr.y, sz*2.5*pulse, 0, Math.PI*2); ctx.stroke();
-        ctx.restore();
-      }
-
-      // Planet ring
-      if (t.state === 'planet') {
-        ctx.save();
-        ctx.globalAlpha = 0.34;
-        ctx.strokeStyle = t.color; ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.ellipse(scr.x, scr.y, sz*3, sz*0.9, 0.4, 0, Math.PI*2);
-        ctx.stroke();
-        ctx.restore();
-      }
-
-      // Solar system
-      if (t.state === 'solar_system') {
-        ctx.save();
-        ctx.strokeStyle = t.color; ctx.lineWidth = 0.5;
-        for (let r = 0; r < 3; r++) {
-          const orb = sz * (2.5 + r*1.5);
-          ctx.globalAlpha = 0.22;
-          ctx.beginPath();
-          ctx.ellipse(scr.x, scr.y, orb, orb*0.6, 0.3, 0, Math.PI*2);
-          ctx.stroke();
-          const ang = now*0.0005*(1 + r*0.3) + r*2;
-          const dx = scr.x + Math.cos(ang)*orb;
-          const dy = scr.y + Math.sin(ang)*orb*0.6;
-          ctx.globalAlpha = 0.7;
-          ctx.beginPath(); ctx.arc(dx, dy, 1.6, 0, Math.PI*2);
-          ctx.fillStyle = hexToRgba(t.color, 0.7); ctx.fill();
-        }
-        ctx.restore();
-      }
+      // Layered cosmic body — shaded sphere, plasma star, ringed planet, or
+      // orbiting system, matching the .cb component used on the lens pages.
+      this.drawCosmicBody(ctx, scr.x, scr.y, sz, t, now, { glowR, pulse, isSel, isDrag });
 
       // Selected: breathing ring
       if (isSel) {
@@ -511,18 +889,55 @@ const galaxyEngine = {
       const prog = Math.min(el/1200, 1);
       const hx = galaxyState.hold.x, hy = galaxyState.hold.y;
       if (prog > 0.02) {
-        const r = 2 + prog*14;
-        const g = ctx.createRadialGradient(hx, hy, 0, hx, hy, r*4);
-        g.addColorStop(0, `rgba(220,200,255,${prog*0.9})`);
-        g.addColorStop(0.35, `rgba(180,160,255,${prog*0.3})`);
+        const r = 2 + prog*16;
+
+        // ambient halo, brightening as the body forms
+        const g = ctx.createRadialGradient(hx, hy, 0, hx, hy, r*4.2);
+        g.addColorStop(0, `rgba(220,210,255,${prog*0.85})`);
+        g.addColorStop(0.34, `rgba(180,165,255,${prog*0.28})`);
         g.addColorStop(1, 'rgba(150,130,255,0)');
-        ctx.beginPath(); ctx.arc(hx, hy, r*4, 0, Math.PI*2); ctx.fillStyle = g; ctx.fill();
-        ctx.beginPath(); ctx.arc(hx, hy, r, 0, Math.PI*2);
-        ctx.fillStyle = `rgba(255,255,255,${0.35 + prog*0.65})`; ctx.fill();
+        ctx.beginPath(); ctx.arc(hx, hy, r*4.2, 0, Math.PI*2); ctx.fillStyle = g; ctx.fill();
+
+        // dust motes gathering inward toward the nascent core
+        ctx.save(); ctx.globalCompositeOperation = 'lighter';
+        for (let i = 0; i < 7; i++) {
+          const a0 = (i/7)*Math.PI*2 + now*0.0006;
+          const rr = r*(4 - prog*2.4)*(0.6 + ((i*37)%100)/100*0.6);
+          const tw = Math.sin(now*0.004 + i)*0.5 + 0.5;
+          ctx.beginPath(); ctx.arc(hx + Math.cos(a0)*rr, hy + Math.sin(a0)*rr, 1.1, 0, Math.PI*2);
+          ctx.fillStyle = `rgba(255,255,255,${0.5*tw*prog})`; ctx.fill();
+        }
+        ctx.restore();
+
+        // diffraction spikes ignite in the final third of the hold
+        if (prog > 0.62) {
+          const sa = (prog - 0.62)/0.38;
+          const len = r*3.4*sa, w = Math.max(0.8, r*0.18);
+          ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.translate(hx, hy);
+          for (let k = 0; k < 2; k++) {
+            const vert = k === 0;
+            const lg = vert ? ctx.createLinearGradient(0,-len,0,len) : ctx.createLinearGradient(-len,0,len,0);
+            lg.addColorStop(0, 'rgba(255,255,255,0)');
+            lg.addColorStop(0.5, `rgba(255,255,255,${0.8*sa})`);
+            lg.addColorStop(1, 'rgba(255,255,255,0)');
+            ctx.fillStyle = lg; ctx.beginPath();
+            if (vert) { ctx.moveTo(0,-len); ctx.lineTo(w,0); ctx.lineTo(0,len); ctx.lineTo(-w,0); }
+            else { ctx.moveTo(-len,0); ctx.lineTo(0,-w); ctx.lineTo(len,0); ctx.lineTo(0,w); }
+            ctx.closePath(); ctx.fill();
+          }
+          ctx.restore();
+        }
+
+        // shaded, brightening core (light from upper-left → white-hot)
+        const cg = ctx.createRadialGradient(hx - r*0.3, hy - r*0.32, 0, hx, hy, r);
+        cg.addColorStop(0, `rgba(255,255,255,${0.6 + prog*0.4})`);
+        cg.addColorStop(0.5, `rgba(232,228,255,${0.55 + prog*0.4})`);
+        cg.addColorStop(1, `rgba(165,180,252,${0.3 + prog*0.45})`);
+        ctx.beginPath(); ctx.arc(hx, hy, r, 0, Math.PI*2); ctx.fillStyle = cg; ctx.fill();
 
         if (prog > 0.3) {
           const rp = ((prog - 0.3)*3) % 1;
-          ctx.beginPath(); ctx.arc(hx, hy, r + rp*32, 0, Math.PI*2);
+          ctx.beginPath(); ctx.arc(hx, hy, r + rp*34, 0, Math.PI*2);
           ctx.strokeStyle = `rgba(200,180,255,${(1-rp)*0.24})`; ctx.lineWidth = 0.5; ctx.stroke();
         }
 
@@ -715,7 +1130,7 @@ const galaxyEngine = {
           ctx.strokeStyle = hexToRgba(a.color, (1-rp)*0.15*gi); ctx.lineWidth = 1; ctx.stroke();
         }
       }
-      const hR = cs*6*gi;
+      const hR = cs*4.5*gi;
       const hg = ctx.createRadialGradient(scr.x, scr.y, 0, scr.x, scr.y, hR);
       hg.addColorStop(0, hexToRgba('#fff', gi*0.7));
       hg.addColorStop(0.2, hexToRgba(a.color, gi*0.5));
@@ -852,9 +1267,10 @@ const galaxyEngine = {
       if (galaxyState.hold) {
         const dur = performance.now() - galaxyState.hold.time;
         if (dur > 150) {
-          const sz = 3 + Math.min(dur/150, 11);
+          // Hold longer → a more "vigorous" seed (bigger within the seed band).
+          const vigor = clamp01((dur - 150) / 1350);
           const w = this.screenToWorld(e.clientX, e.clientY);
-          actions.addThought(w.x, w.y, sz);
+          actions.addThought(w.x, w.y, vigor);
         }
         galaxyState.hold = null;
       }
@@ -871,4 +1287,4 @@ const galaxyEngine = {
   },
 };
 
-Object.assign(window, { galaxyEngine, galaxyState, actions, subscribe, STAR_COLORS, hexToRgba });
+Object.assign(window, { galaxyEngine, galaxyState, actions, subscribe, STAR_COLORS, hexToRgba, sizeForStage, STAGE_SIZE, clamp01 });

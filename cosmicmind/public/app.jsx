@@ -11,15 +11,15 @@ const SPRING_POP  = { type: 'spring', stiffness: 420, damping: 26 };
 
 // Seed some demo thoughts so the galaxy feels populated on first load
 function seedDemoThoughts() {
-  if (galaxyState.thoughts.length > 0) return;
+  if (galaxyState.thoughts.length > 0) return false;
   const demo = [
-    { title: 'Ambient memory',      content: 'Ideas that surface only in quiet moments. What are the conditions?', state: 'star', color: '#a5b4fc', pos: [-120, -80], size: 6, tags: ['research','wip'] },
-    { title: 'Liquid interfaces',   content: 'Surfaces that feel alive — reacting, breathing, reflecting light.',    state: 'planet', color: '#c4b5fd', pos: [180, -40], size: 7, tags: ['design'] },
-    { title: 'Writing as mapping',  content: 'A note is a coordinate. A galaxy is the corpus.',                      state: 'star', color: '#93c5fd', pos: [60, 140], size: 5, tags: ['essay'] },
-    { title: 'Andromeda',           content: 'Collection: everything I\'ve read about the observer problem.',        state: 'solar_system', color: '#fcd34d', pos: [-220, 120], size: 6, tags: ['reading'] },
-    { title: 'Field notes',         content: '',                                                                      state: 'star', color: '#fca5a5', pos: [260, 160], size: 4, tags: [] },
-    { title: 'Something new',       content: '',                                                                      state: 'seed', color: '#e8e4df', pos: [-40, 220], size: 4, tags: [] },
-    { title: 'Cold start problem',  content: 'Why do new ideas feel so fragile?',                                     state: 'star', color: '#86efac', pos: [-300, -200], size: 5, tags: ['essay'] },
+    { title: 'MOC: Attention',      content: 'A map-of-content note connecting perception, focus, and interface design. In Obsidian it is a hub; in CosmicMind it becomes a heavy body.', state: 'planet', color: '#a5b4fc', pos: [-120, -80], vigor: 0.6, tags: ['moc','research'], visits: 5 },
+    { title: 'Liquid interfaces',   content: 'A design note with sketches, links, and references about surfaces that feel alive.', state: 'planet', color: '#c4b5fd', pos: [200, -60], vigor: 0.5, tags: ['design'], visits: 3 },
+    { title: 'Writing as mapping',  content: 'A note is a coordinate. A vault is a terrain.',                         state: 'star', color: '#93c5fd', pos: [60, 150], vigor: 0.35, tags: ['essay'], visits: 1 },
+    { title: 'Reading: Observer Problem', content: 'A literature MOC gathering reading notes about attention changing the thing observed.', state: 'solar_system', color: '#fcd34d', pos: [-260, 150], vigor: 0.7, tags: ['reading','moc'], visits: 8 },
+    { title: 'Daily note: Field notes', content: '',                                                                  state: 'star', color: '#fca5a5', pos: [300, 170], vigor: 0.15, tags: ['daily'], visits: 0 },
+    { title: 'Inbox fragment',      content: '',                                                                      state: 'seed', color: '#e8e4df', pos: [-40, 240], vigor: 0.3, tags: ['inbox'], visits: 0 },
+    { title: 'Cold start problem',  content: 'Why do new notes feel so fragile?',                                     state: 'star', color: '#86efac', pos: [-330, -210], vigor: 0.45, tags: ['essay'], visits: 2 },
   ];
   demo.forEach((d, i) => {
     galaxyState.thoughts.push({
@@ -29,13 +29,16 @@ function seedDemoThoughts() {
       position: { x: d.pos[0], y: d.pos[1] },
       state: d.state,
       brightness: 0.9,
-      size: d.size,
+      vigor: d.vigor,
+      size: sizeForStage(d.state, d.vigor),
       color: d.color,
       tags: d.tags,
       interactionCount: 0,
+      visits: d.visits,
       lastInteraction: Date.now(),
     });
   });
+  return true;
 }
 
 // Random name pools (mirrors source)
@@ -73,6 +76,59 @@ function useGalaxy() {
   const [, force] = useState(0);
   useEffect(() => subscribe(() => force(n => n + 1)), []);
   return galaxyState;
+}
+
+// ── Site Nav (mirrors landing exactly: liquid-glass brand + pill) ─
+function SiteNav() {
+  const links = [
+    { label: 'Home',            href: '/',                  active: false },
+    { label: 'Visualizer',      href: '/app.html',          active: true  },
+    { label: 'Constellations',  href: '/#constellations',   active: false },
+    { label: 'Evolution',       href: '/#evolution',        active: false },
+    { label: 'Vault Index',     href: '/#notebook',         active: false },
+  ];
+
+  return (
+    <nav className="site-nav-row">
+      <motion.a
+        href="/"
+        className="site-nav-brand liquid-glass"
+        initial={{ opacity: 0, scale: 0.9 }}
+        animate={{ opacity: 1, scale: 1 }}
+        transition={{ duration: 0.6, ease: 'easeOut' }}
+        aria-label="CosmicMind home"
+      >
+        <span className="mark">c</span>
+      </motion.a>
+
+      <motion.div
+        className="site-nav-pill liquid-glass"
+        initial={{ opacity: 0, y: -10 }}
+        animate={{ opacity: 1, y: 0 }}
+        transition={{ duration: 0.6, ease: 'easeOut', delay: 0.1 }}
+      >
+        {links.map(l => (
+          <a
+            key={l.label}
+            href={l.href}
+            className={`site-nav-link ${l.active ? 'active' : ''}`}
+          >
+            {l.label}
+          </a>
+        ))}
+        <a className="site-nav-cta" href="/">
+          Plugin Overview
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="2"
+            strokeLinecap="round" strokeLinejoin="round">
+            <path d="M7 17L17 7" />
+            <path d="M7 7h10v10" />
+          </svg>
+        </a>
+      </motion.div>
+
+      <div className="site-nav-spacer" />
+    </nav>
+  );
 }
 
 // ── Navbar ────────────────────────────────────────────────────
@@ -184,7 +240,7 @@ function Navbar() {
                   className="dropdown-empty"
                   variants={{ hidden: { opacity: 0, y: 4 }, show: { opacity: 1, y: 0 } }}
                 >
-                  {tab === 'trashed' ? 'nothing trashed' : 'no ideas yet — press and hold on the galaxy'}
+                  {tab === 'trashed' ? 'nothing trashed' : 'no notes yet — import a vault or press and hold'}
                 </motion.div>
               ) : current.list.map(t => (
                 <motion.div
@@ -227,33 +283,305 @@ function Navbar() {
 // ── Auth pill (detached, flush-right) ────────────────────────
 // Pulled out of the center nav so it can literally touch the right edge of
 // the viewport — styled as a left-rounded pill anchored to `right: 0`.
-function NavAuth() {
+const accountDate = ts => ts ? timeAgo(ts) : 'new';
+
+function downloadBackupFile(filename, text) {
+  const blob = new Blob([text], { type: 'application/json' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+}
+
+function LocalAccountModal({ open, onClose }) {
+  const g = useGalaxy();
+  const backend = g.backend;
+  const accounts = useMemo(
+    () => [...(backend.accounts || [])].sort((a, b) => (b.lastOpenedAt || 0) - (a.lastOpenedAt || 0)),
+    [backend.accounts]
+  );
+  const [name, setName] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [notice, setNotice] = useState('');
+  const backupFileRef = useRef(null);
+  const obsidianFolderRef = useRef(null);
+
+  useEffect(() => {
+    if (open) {
+      setName('');
+      setNotice('');
+    }
+  }, [open]);
+
+  const run = async (message, fn) => {
+    setBusy(true);
+    setNotice('');
+    try {
+      const nextNotice = await fn();
+      setNotice(nextNotice || message);
+    } catch (err) {
+      setNotice(err?.message || 'Something went wrong.');
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const create = e => {
+    e.preventDefault();
+    const nextName = name.trim();
+    if (!nextName) return;
+    run('Local account created', async () => {
+      await actions.createLocalAccount(nextName);
+      setName('');
+    });
+  };
+
+  const exportBackup = () => run('Backup downloaded', async () => {
+    const backup = await actions.exportBackup();
+    downloadBackupFile(backup.filename, backup.text);
+  });
+
+  const importBackup = e => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    run('Backup imported', async () => {
+      await actions.importBackup(file);
+      e.target.value = '';
+    });
+  };
+
+  const importObsidian = e => {
+    const files = e.target.files;
+    if (!files || files.length === 0) return;
+    run('Obsidian vault imported', async () => {
+      const summary = await actions.importObsidianVault(files);
+      e.target.value = '';
+      return `Imported ${summary.noteCount} Obsidian notes with ${summary.linkCount} links`;
+    });
+  };
+
   return (
-    <motion.div
-      className="nav-auth-bar"
-      initial={{ opacity: 0, x: 40 }}
-      animate={{ opacity: 1, x: 0 }}
-      transition={{ ...SPRING_SOFT, delay: 0.3 }}
-    >
-      <motion.button
-        className="nav-login"
-        onClick={() => actions.select(null)}
-        whileHover={{ y: -0.5 }}
-        whileTap={{ scale: 0.97 }}
-        transition={SPRING_POP}
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          key="account-overlay"
+          className="overlay account-overlay"
+          initial={{ opacity: 0 }}
+          animate={{ opacity: 1 }}
+          exit={{ opacity: 0 }}
+          transition={{ duration: 0.18 }}
+          onClick={e => { if (e.target === e.currentTarget) onClose(); }}
+        >
+          <motion.div
+            className="account-modal lg"
+            initial={{ opacity: 0, scale: 0.94, y: 14 }}
+            animate={{ opacity: 1, scale: 1, y: 0 }}
+            exit={{ opacity: 0, scale: 0.96, y: 10 }}
+            transition={SPRING}
+          >
+            <div className="account-head">
+              <div>
+                <div className="account-title">Vault profiles</div>
+                <div className="account-sub">Local previews and Obsidian imports</div>
+              </div>
+              <button className="account-close" onClick={onClose} aria-label="Close">×</button>
+            </div>
+
+            <div className="account-list">
+              {accounts.map(account => {
+                const active = account.id === backend.account?.id;
+                return (
+                  <button
+                    key={account.id}
+                    className={`account-row ${active ? 'active' : ''}`}
+                    disabled={busy || active}
+                    onClick={() => run(`Opened ${account.name}`, () => actions.signInLocal(account.id))}
+                  >
+                    <span className="account-orb"><IcoBrand size={14} /></span>
+                    <span className="account-main">
+                      <span className="account-name">{account.name}</span>
+                      <span className="account-meta">{active ? 'active' : `opened ${accountDate(account.lastOpenedAt)}`}</span>
+                    </span>
+                    <span className="account-action">{active ? 'Active' : 'Open'}</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            <form className="account-form" onSubmit={create}>
+              <input
+                className="account-input"
+                placeholder="New vault profile"
+                value={name}
+                onChange={e => setName(e.target.value)}
+                disabled={busy || backend.mode === 'localStorage'}
+              />
+              <button className="btn-primary" disabled={busy || !name.trim() || backend.mode === 'localStorage'}>
+                Create
+              </button>
+            </form>
+
+            <div className="account-backups">
+              <button className="btn-ghost" onClick={() => obsidianFolderRef.current?.click()} disabled={busy || backend.mode === 'localStorage'}>
+                Import Obsidian vault
+              </button>
+              <button className="btn-ghost" onClick={exportBackup} disabled={busy}>
+                Download backup
+              </button>
+              <button className="btn-ghost" onClick={() => backupFileRef.current?.click()} disabled={busy}>
+                Import backup
+              </button>
+              <input
+                ref={obsidianFolderRef}
+                type="file"
+                accept=".md,text/markdown,text/plain"
+                multiple
+                webkitdirectory="true"
+                directory=""
+                hidden
+                onChange={importObsidian}
+              />
+              <input ref={backupFileRef} type="file" accept="application/json,.json" hidden onChange={importBackup} />
+            </div>
+
+            <div className={`account-save ${backend.error ? 'error' : ''}`}>
+              {notice || backend.error || (backend.saving || busy ? 'Saving locally…' : `Local ${backend.mode === 'indexedDB' ? 'IndexedDB' : 'storage'} ready`)}
+            </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}
+
+function NavAuth() {
+  const g = useGalaxy();
+  const [open, setOpen] = useState(false);
+  const accountName = g.backend.account?.name || 'Local account';
+
+  return (
+    <>
+      <motion.div
+        className="nav-auth-bar"
+        initial={{ opacity: 0, x: 40 }}
+        animate={{ opacity: 1, x: 0 }}
+        transition={{ ...SPRING_SOFT, delay: 0.3 }}
       >
-        Log in
-      </motion.button>
-      <motion.button
-        className="nav-signup"
-        onClick={() => actions.select(null)}
-        whileHover={{ y: -1, scale: 1.02 }}
-        whileTap={{ scale: 0.97 }}
-        transition={SPRING_POP}
-      >
-        Sign up
-      </motion.button>
-    </motion.div>
+        <motion.button
+          className="nav-login"
+          onClick={() => setOpen(true)}
+          whileHover={{ y: -0.5 }}
+          whileTap={{ scale: 0.97 }}
+          transition={SPRING_POP}
+        >
+                Vault
+        </motion.button>
+        <motion.button
+          className="nav-signup"
+          onClick={() => setOpen(true)}
+          whileHover={{ y: -1, scale: 1.02 }}
+          whileTap={{ scale: 0.97 }}
+          transition={SPRING_POP}
+        >
+          {g.backend.saving ? 'Saving…' : accountName}
+        </motion.button>
+      </motion.div>
+      <LocalAccountModal open={open} onClose={() => setOpen(false)} />
+    </>
+  );
+}
+
+// ── Evolve Ladder ─────────────────────────────────────────────
+// Makes "how do I evolve this?" answerable at a glance. Renders the full
+// growth path (Seed → Star → Planet → System) as a connected track: stages
+// already reached are lit, the current stage carries a colored ring, and the
+// very next stage gently pulses as a clear call-to-action. Tapping any stage
+// runs the same evolve() flow (which saves first, then animates).
+const EVO_ORDER = ['seed', 'star', 'planet', 'solar_system'];
+const EVO_STAGES = [
+  { v: 'seed',         label: 'Seed',   ic: <IcoSeed size={17} /> },
+  { v: 'star',         label: 'Star',   ic: <IcoStar size={17} /> },
+  { v: 'planet',       label: 'Planet', ic: <IcoPlanet size={17} /> },
+  { v: 'solar_system', label: 'System', ic: <IcoSystem size={17} /> },
+];
+
+// "Mass" — how developed an idea is. It grows as you give it a name, write into
+// it, tag it, and (above all) return to it. Mass is what makes an idea ready to
+// evolve, realizing the core promise: ideas gain weight as you revisit them.
+function thoughtMass(t) {
+  let m = 0;
+  if ((t.title || '').trim()) m += 1;
+  m += Math.min((t.content || '').trim().length / 70, 3);
+  m += Math.min((t.tags || []).length * 0.6, 1.8);
+  m += Math.min((t.visits || 0) * 0.6, 3);
+  return m;
+}
+// Mass required before the NEXT stage is flagged "ready" (the gentle nudge).
+const EVO_NEED = { star: 3.5, planet: 6 };
+function evolveReadiness(t) {
+  const idx = EVO_ORDER.indexOf(t.state);
+  if (idx < 0 || idx >= EVO_ORDER.length - 1) return { atTop: true };
+  const need = EVO_NEED[t.state] || 0;
+  const mass = thoughtMass(t);
+  const progress = need > 0 ? Math.min(mass / need, 1) : 1;
+  return { atTop: false, nextIdx: idx + 1, nextLabel: EVO_STAGES[idx + 1].label, mass, need, progress, ready: mass >= need };
+}
+
+function EvolveLadder({ t, onEvolve }) {
+  const curIdx = EVO_ORDER.indexOf(t.state);
+  const r = evolveReadiness(t);
+  const nextLbl = r.atTop ? null : r.nextLabel.toLowerCase();
+  const hint = r.atTop
+    ? 'fully evolved'
+    : r.ready
+      ? `ready to become a ${nextLbl}`
+      : `${Math.round(r.progress * 100)}% to ${nextLbl} · revisit & develop`;
+
+  return (
+    <div className="evolve-section">
+      <div className="evolve-head">
+        <span className="field-label" style={{ margin: 0 }}>Evolve</span>
+        <span className={`evolve-hint ${r.ready ? 'ready' : ''}`}>{hint}</span>
+      </div>
+      <div className="evo-ladder">
+        {EVO_STAGES.map((s, i) => {
+          const reached = i <= curIdx;
+          const current = i === curIdx;
+          const next = i === curIdx + 1;
+          const cls = ['evo-node', reached && 'reached', current && 'current',
+            next && 'next', next && r.ready && 'ready'].filter(Boolean).join(' ');
+          return (
+            <React.Fragment key={s.v}>
+              {i > 0 && (
+                <div className={`evo-track ${i <= curIdx ? 'done' : ''} ${next ? 'progressing' : ''}`}>
+                  {next && !r.atTop && (
+                    <div className="evo-track-fill"
+                      style={{ background: t.color, transform: `scaleX(${r.progress})` }} />
+                  )}
+                </div>
+              )}
+              <motion.button
+                className={cls}
+                style={{ '--glow': t.color }}
+                disabled={current}
+                onClick={() => !current && onEvolve(s.v)}
+                whileHover={current ? undefined : { y: -2 }}
+                whileTap={current ? undefined : { scale: 0.94 }}
+                transition={SPRING_POP}
+                title={current ? `current — ${s.label}` : `evolve to ${s.label}`}
+              >
+                <span className="evo-node-ic">{s.ic}</span>
+                <span className="evo-node-label">{s.label}</span>
+              </motion.button>
+            </React.Fragment>
+          );
+        })}
+      </div>
+    </div>
   );
 }
 
@@ -275,6 +603,9 @@ function EditorModal() {
     const shouldEdit = t.state === 'seed';
     setEditing(shouldEdit);
     if (shouldEdit) setTimeout(() => titleRef.current?.focus(), 150);
+    // Returning to an idea is how it earns mass. Count one visit per open
+    // (seeds are brand-new, so they don't accrue visits yet).
+    if (t.state !== 'seed') actions.visit(t.id);
   }, [t?.id]);
 
   useEffect(() => {
@@ -352,7 +683,7 @@ function EditorModal() {
             <span className="ic" style={{color}}><StateIcon state={t.state} size={12} /></span>
             <span>{stateLabel}</span>
           </div>
-          <div className="editor-meta">{timeAgo(t.createdAt)} · {t.interactionCount} edits</div>
+          <div className="editor-meta">{timeAgo(t.createdAt)} · {t.visits || 0} visits · mass {thoughtMass(t).toFixed(1)}</div>
         </div>
 
         {!editing && !isSeed ? (
@@ -368,6 +699,10 @@ function EditorModal() {
                 ))}
               </div>
             )}
+
+            {/* Evolve is now a primary, always-visible action — no need to
+                enter edit mode to find it. */}
+            <EvolveLadder t={t} onEvolve={evolve} />
 
             <div className="divider" />
             <div className="footer-row">
@@ -389,7 +724,7 @@ function EditorModal() {
             <input
               ref={titleRef}
               className="editor-title-input"
-              placeholder={isSeed ? 'name this thought…' : 'thought name'}
+              placeholder={isSeed ? 'name this note…' : 'note name'}
               value={title}
               onChange={e => setTitle(e.target.value)}
               onFocus={e => e.currentTarget.style.borderBottomColor = color + '40'}
@@ -434,22 +769,7 @@ function EditorModal() {
               </div>
             </div>
 
-            {!isSeed && (
-              <div style={{ marginTop: 18 }}>
-                <div className="field-label">Evolve</div>
-                <div className="evo-row">
-                  {[
-                    { v: 'star', label: 'Star', ic: <IcoStar size={13} /> },
-                    { v: 'planet', label: 'Planet', ic: <IcoPlanet size={13} /> },
-                    { v: 'solar_system', label: 'System', ic: <IcoSystem size={13} /> },
-                  ].map(opt => (
-                    <button key={opt.v} className={`evo-btn ${t.state === opt.v ? 'active':''}`} onClick={() => evolve(opt.v)}>
-                      {opt.ic} {opt.label}
-                    </button>
-                  ))}
-                </div>
-              </div>
-            )}
+            {!isSeed && <EvolveLadder t={t} onEvolve={evolve} />}
 
             <div className="divider" />
             <div className="footer-row">
@@ -557,7 +877,7 @@ function EvolutionModal() {
               initial={{ opacity: 0 }} animate={{ opacity: 1 }}
               transition={{ delay: 0.28, duration: 0.4 }}
             >
-              {t.title ? `"${t.title}"` : 'your thought'} is transforming
+              {t.title ? `"${t.title}"` : 'your note'} is transforming
             </motion.div>
 
             <div className="evo-orb-wrap">
@@ -836,14 +1156,14 @@ function Welcome() {
             animate={{ opacity: 1, y: 0, filter: 'blur(0px)' }}
             transition={{ delay: 0.5, duration: 0.9, ease: [0.23, 1, 0.32, 1] }}
           >
-            the galaxy awaits
+            the vault awaits
           </motion.h1>
           <motion.p
             initial={{ opacity: 0, y: 8 }}
             animate={{ opacity: 1, y: 0 }}
             transition={{ delay: 0.75, duration: 0.6 }}
           >
-            Press and hold anywhere on the void to seed a thought.<br/>Give it form, let it evolve into stars, planets, or whole systems.
+            Import an Obsidian vault, or press and hold anywhere to seed a local note.<br/>Links and tags will shape the galaxy around it.
           </motion.p>
           <motion.div
             className="press-hold"
@@ -859,9 +1179,166 @@ function Welcome() {
               animate={{ opacity: [0.5, 1, 0.5], scale: [1, 1.2, 1] }}
               transition={{ repeat: Infinity, duration: 2, ease: 'easeInOut' }}
             />
-            <span>press &amp; hold</span>
+            <span>import vault or press &amp; hold</span>
           </motion.div>
         </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}
+
+// ── Command Palette (⌘K — "Warp to") ──────────────────────────
+// The practical navigator the spatial metaphor still needs: fuzzy-find any
+// note and fly the camera to it, or seed a new one at the current center.
+function CommandPalette() {
+  const g = useGalaxy();
+  const [open, setOpen] = useState(false);
+  const [query, setQuery] = useState('');
+  const [idx, setIdx] = useState(0);
+  const inputRef = useRef(null);
+
+  // Let other chrome (the warp-hint pill) open the palette too.
+  useEffect(() => {
+    window.__cmOpenPalette = () => setOpen(true);
+    return () => { delete window.__cmOpenPalette; };
+  }, []);
+
+  useEffect(() => {
+    const onKey = e => {
+      if ((e.metaKey || e.ctrlKey) && (e.key === 'k' || e.key === 'K')) {
+        e.preventDefault(); setOpen(o => !o); return;
+      }
+      if (open && e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); setOpen(false); }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [open]);
+
+  useEffect(() => {
+    if (open) { setQuery(''); setIdx(0); setTimeout(() => inputRef.current?.focus(), 60); }
+  }, [open]);
+
+  const q = query.trim().toLowerCase();
+  const matches = g.thoughts
+    .filter(t => t.state !== 'trashed')
+    .filter(t => !q
+      || (t.title || 'untitled').toLowerCase().includes(q)
+      || (t.content || '').toLowerCase().includes(q)
+      || (t.tags || []).some(tag => tag.toLowerCase().includes(q)))
+    .sort((a, b) => (b.lastOpenedAt || b.createdAt) - (a.lastOpenedAt || a.createdAt))
+    .slice(0, 6);
+
+  const items = [...matches.map(t => ({ type: 'thought', t })), { type: 'seed' }];
+  const sel = Math.min(idx, items.length - 1);
+
+  const close = () => setOpen(false);
+  const run = item => {
+    if (item.type === 'thought') {
+      const t = item.t;
+      actions.animateCamera({ x: t.position.x, y: t.position.y, zoom: Math.max(g.camera.zoom, 2) });
+      setTimeout(() => actions.select(t.id), 650);
+    } else {
+      actions.addThought(g.camera.x, g.camera.y, 0.5);
+    }
+    close();
+  };
+
+  const onKeyDown = e => {
+    if (e.key === 'ArrowDown') { e.preventDefault(); setIdx(i => Math.min(i + 1, items.length - 1)); }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setIdx(i => Math.max(i - 1, 0)); }
+    else if (e.key === 'Enter') { e.preventDefault(); if (items[sel]) run(items[sel]); }
+  };
+
+  return (
+    <AnimatePresence>
+      {open && (
+        <motion.div
+          key="palette-overlay"
+          className="overlay palette-overlay"
+          initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }}
+          transition={{ duration: 0.18 }}
+          onClick={e => { if (e.target === e.currentTarget) close(); }}
+        >
+          <motion.div
+            className="palette lg"
+            initial={{ opacity: 0, y: -14, scale: 0.97 }}
+            animate={{ opacity: 1, y: 0, scale: 1 }}
+            exit={{ opacity: 0, y: -10, scale: 0.98 }}
+            transition={SPRING}
+            onKeyDown={onKeyDown}
+          >
+            <div className="palette-search">
+              <span className="palette-search-ic"><IcoSearch size={16} /></span>
+              <input
+                ref={inputRef}
+                className="palette-input"
+                placeholder="Warp to a note, or search…"
+                value={query}
+                onChange={e => { setQuery(e.target.value); setIdx(0); }}
+              />
+              <span className="palette-kbd">esc</span>
+            </div>
+            <div className="palette-list">
+              {q && matches.length === 0 && (
+                <div className="palette-empty">no notes match “{query}”</div>
+              )}
+              {items.map((item, i) => item.type === 'thought' ? (
+                <button
+                  key={item.t.id}
+                  className={`palette-item ${i === sel ? 'active' : ''}`}
+                  onMouseEnter={() => setIdx(i)}
+                  onClick={() => run(item)}
+                >
+                  <span className="palette-dot" style={{ background: item.t.color, color: item.t.color }} />
+                  <span className="palette-item-title">{item.t.title || 'untitled'}</span>
+                  <span className="palette-item-stage"><StateIcon state={item.t.state} size={13} /></span>
+                </button>
+              ) : (
+                <button
+                  key="seed-action"
+                  className={`palette-item action ${i === sel ? 'active' : ''}`}
+                  onMouseEnter={() => setIdx(i)}
+                  onClick={() => run(item)}
+                >
+                  <span className="palette-item-ic"><IcoPlus size={14} /></span>
+                  <span className="palette-item-title">Seed a new note here</span>
+                  <span className="palette-kbd">↵</span>
+                </button>
+              ))}
+            </div>
+            <div className="palette-foot">
+              <span><span className="palette-kbd">↑↓</span> navigate</span>
+              <span><span className="palette-kbd">↵</span> warp</span>
+              <span><span className="palette-kbd">⌘K</span> toggle</span>
+            </div>
+          </motion.div>
+        </motion.div>
+      )}
+    </AnimatePresence>
+  );
+}
+
+// ── Warp hint (bottom-center, opens the palette) ──────────────
+function WarpHint() {
+  const g = useGalaxy();
+  const busy = !!g.selectedId || !!g.pendingEvolution;
+  return (
+    <AnimatePresence>
+      {!busy && (
+        <motion.button
+          key="warp-hint"
+          className="warp-hint lg"
+          initial={{ opacity: 0, x: '-50%', y: 14 }}
+          animate={{ opacity: 1, x: '-50%', y: 0 }}
+          exit={{ opacity: 0, x: '-50%', y: 14 }}
+          transition={{ ...SPRING_SOFT, delay: 0.6 }}
+          onClick={() => window.__cmOpenPalette?.()}
+          whileHover={{ y: -1 }}
+          whileTap={{ scale: 0.97 }}
+        >
+          <span className="palette-kbd">⌘K</span>
+          <span>Warp to a note</span>
+        </motion.button>
       )}
     </AnimatePresence>
   );
@@ -872,24 +1349,35 @@ function App() {
   const [ready, setReady] = useState(false);
 
   useEffect(() => {
-    load();
-    seedDemoThoughts();
-    const canvas = document.getElementById('canvas');
-    galaxyEngine.attach(canvas);
-    setReady(true);
-    notify();
+    let cancelled = false;
+    (async () => {
+      await load();
+      const shouldSeedDemo = galaxyState.thoughts.length === 0 && (
+        galaxyState.backend.account?.seedDemoOnFirstLoad || galaxyState.backend.mode === 'localStorage'
+      );
+      const seeded = shouldSeedDemo ? seedDemoThoughts() : false;
+      if (seeded) await persist();
+      if (cancelled) return;
+      const canvas = document.getElementById('canvas');
+      galaxyEngine.attach(canvas);
+      setReady(true);
+      notify();
+    })();
+    return () => { cancelled = true; };
   }, []);
 
   if (!ready) return null;
   return (
     <MotionConfig reducedMotion="user">
-      <Navbar />
+      <SiteNav />
       <NavAuth />
       <Welcome />
       <Toolbar />
       <StatusPill />
+      <WarpHint />
       <EditorModal />
       <EvolutionModal />
+      <CommandPalette />
     </MotionConfig>
   );
 }
